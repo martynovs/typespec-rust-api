@@ -4,5 +4,5 @@ emit:
 output-dir: "{project-root}/../generated"
 options:
   "@martynovs/typespec-rust-api":
-    emitter-output-dir: "{output-dir}/common"
+    rust-output-dir: "{output-dir}/common"
     server: false

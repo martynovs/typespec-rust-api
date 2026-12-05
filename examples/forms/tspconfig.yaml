@@ -1,0 +1,9 @@
+# `../..` is the emitter in this checkout; a project that installed it writes `@martynovs/typespec-rust-api`.
+emit:
+  - "../.."
+output-dir: "{project-root}/generated"
+options:
+  "@martynovs/typespec-rust-api":
+    rust-output-dir: "{output-dir}/rust"
+    document: none
+    max-upload-bytes: 1048576

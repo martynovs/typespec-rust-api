@@ -5,6 +5,8 @@
 A [TypeSpec](https://typespec.io) emitter that writes the Rust of an API straight from its contract: **serde wire types**, an **axum server**, an
 **HTTP client**, an **[irpc](https://docs.rs/irpc) protocol** and the **OpenAPI document** (built with [utoipa](https://docs.rs/utoipa)). Choose what you need
 ([Choosing what is written](#choosing-what-is-written)); one contract keeps them from drifting apart. No OpenAPI file in the middle.
+It also writes a **TypeScript client**: the wire types as [zod](https://zod.dev) schemas and a [ky](https://github.com/sindresorhus/ky) client that checks every request and
+response against them ([The TypeScript client](#the-typescript-client)).
 (Formerly `@martynovs/typespec-axum`, which wrote the types and the axum server.)
 
 ```
@@ -12,6 +14,9 @@ main.tsp ──tsp compile──▶ types.rs    serde types, one per model, enum
                           axum.rs     server: per operation a trait, its input and answer, the handler that reads the request, the route
                           client.rs   client: a Client over a transport you choose, typed answers and refusals, event streams  (client: true)
                           irpc.rs     the contract as an irpc protocol, served from and called through the client's Api            (irpc: true)
+                          schemas.ts  the wire types as zod schemas, and their TypeScript types                                   (ts-output-dir)
+                          client.ts   a ky client: a typed method per operation, event streams                                    (ts-output-dir)
+                          utils.ts    the errors it throws, and what it writes requests and reads responses with                 (ts-output-dir)
 ```
 
 - **The contract is the router.** Each operation becomes a trait with one method that returns the handler, or `None` when the node
@@ -35,7 +40,7 @@ emit:
   - "@martynovs/typespec-rust-api"
 options:
   "@martynovs/typespec-rust-api":
-    emitter-output-dir: "{project-root}/src/generated"
+    rust-output-dir: "{project-root}/src/generated"
 ```
 
 ```sh
@@ -70,6 +75,7 @@ utoipa = "6"            # not with `document: none`
 | `axum.rs` | the endpoints, by default | `server: false` leaves it out |
 | `client.rs` | `client: true` | `client-reqwest`, `client-max-body-bytes`, `client-path` |
 | `irpc.rs` | `irpc: true` (needs `client`) | |
+| `schemas.ts`, `client.ts`, `utils.ts` | `ts-output-dir` (the last two when the contract has a service) | `ts-output-dir` without `rust-output-dir` leaves the Rust files out (and refuses the options that are for them) |
 
 So `server: false` with `client: true` is a client (and with `irpc: true` an irpc client and server) with no axum in it; `server: false` alone writes the types only.
 `server: false` needs `document: none` (the document is the server's), and refuses the options of the server (`reject-with`, `refusal-type`, `extension-expr`).
@@ -185,6 +191,108 @@ What the client does with values: header and cookie values are bytes, read as UT
 exploded is one pair with its values comma-separated. `Request`, `Refusal` and the events derive no `Clone`, since a type used only there need not have one; a `type-map` type inside a model must be `Debug`, `Clone`, `PartialEq`, `Serialize` and `Deserialize`, as the models derive them. Headers on an error
 status, a second body shape of one status, and a literal non-ASCII segment of a route (which a client percent-encodes and a router matches raw) are not covered.
 
+## The TypeScript client
+
+```yaml
+# tspconfig.yaml
+emit:
+  - "@martynovs/typespec-rust-api"
+options:
+  "@martynovs/typespec-rust-api":
+    ts-output-dir: "{project-root}/web/src/api"   # schemas.ts, client.ts and utils.ts; no Rust files, as no rust-output-dir is given
+    # rust-output-dir: "{project-root}/server/src/generated"   # the Rust files too, in a directory of their own
+```
+
+A directory asked for is a language asked for: `rust-output-dir` writes the Rust files and `ts-output-dir` the TypeScript ones, each to its own directory, and the emitter's `emitter-output-dir` is not used.
+With neither the emit is refused (a relative path is from the project root, and `{project-root}` and `{output-dir}` are filled in).
+
+The two sets of writers refuse different contracts (`@visibility`, `@encode` and `@discriminated` are the TypeScript writers' to refuse): the emit is all or nothing, so with both directories
+such a contract writes no Rust either. To keep the Rust files, write the TypeScript client from a tspconfig of its own, with `ts-output-dir` alone.
+
+The generated files import [`zod`](https://zod.dev) (v4) and [`ky`](https://github.com/sindresorhus/ky) (v2), which the project installs: `npm install zod ky`.
+They are plain ES modules (`erasableSyntaxOnly`-clean, strict-clean, nothing unused), written with `.js` import specifiers. They need TypeScript's `lib` of ES2022 or later
+(`Error`'s `cause`) and the types of `fetch` (`Headers`, `Response`, `Blob`, `ReadableStream`, `crypto`: the DOM's, or Node's or Bun's). A request is sent as zod read it: a key
+the schema does not list is not sent.
+
+```ts
+import { createApi, getPet, listPets, petEvents, isGetPetRefusal } from "./generated/client.js";
+import { Pet } from "./generated/schemas.js";          // the schema; `Pet` is also the type
+
+// The operations are functions of a ky instance, so a caller takes only what it calls, and any ky instance will do.
+const api = createApi("https://pets.example.com/api");   // ky, with the address of the server (a prefix is kept)
+const page = await listPets(api, { species: "dog", tag: ["good"], limit: 10 });   // a typed answer, read through zod
+try {
+  const pet = await getPet(api, { id: "p1" });                       // `Pet`
+} catch (error) {
+  if (isGetPetRefusal(error)) console.log(error.refusal.status, error.refusal.body.message);   // 404 and its `Failure`
+}
+for await (const event of await petEvents(api, { id: "p1" })) {       // `{ event: "changed", data: Pet } | { event: "gone", data: string }`
+  if (event.event === "gone") break;                                  // leaving the loop gives the connection back
+}
+```
+
+A caller that would rather hold an object has one: `PetStoreClient` has the same operations as methods, each calling the function of its operation with the ky
+instance it holds (`client.api`), and implements `PetStoreApi`, so code can be written against the interface and given a fake.
+
+```ts
+const client = new PetStoreClient("https://pets.example.com/api");
+const pet = await client.getPet({ id: "p1" });          // the same as getPet(client.api, { id: "p1" })
+```
+
+- **`schemas.ts`** has a `const` (the zod schema) and a `type` (`z.infer` of it) of the same name for every model, enum, union and scalar the contract declares and
+  its operations name. A model that holds itself (or two that hold each other) does it through a getter, as zod 4 writes recursion.
+- **`client.ts`** has `createApi(baseUrl, options)` and, per operation, a function `<op>(api, request, options)` with `<Op>Request`, `<Op>Answer` and, when it lists
+  refusals, `<Op>Refusal` and `is<Op>Refusal(error)`; and per `@service` `<Service>Client` (a class that delegates to those functions) and `<Service>Api` (its interface, to program
+  against and to fake). A request is checked against the contract before it is sent (a `RequestError`, and nothing on the wire); a response is read through its schema.
+  It re-exports the errors and the option types, so one import serves. Operations are functions of one file, so two with one name (in one service or two) are refused.
+- **`utils.ts`** has the errors the client throws (below) and what it writes requests and reads responses with: the ky instance, the path, query and
+  cookie writers, the readers of JSON, text and headers, the `multipart/form-data` writer, the server-sent-events reader, and `CallOptions`, `ClientOptions`, `UploadFile`.
+  It does not depend on the contract (it is the same for every one), so `client.ts` is only what the contract says and imports what it calls.
+- **What an operation returns**: the body when there is one answer with no headers (`void` with no body); otherwise the answer says which it is, `{ status: 201, body, headers }`,
+  one member for each status the contract lists. An event stream is an `AsyncGenerator` of `{ event, data }`; the connection stays open until it is read to its end or left
+  (`break`, or `.return()`), so one that is not going to be read is to be closed with `.return()`.
+- **What it throws**, all of them `ApiError`: `RequestError` (the request does not match the contract, or holds what HTTP cannot carry: a `.` path segment, a `;` in a cookie),
+  `TransportError` (ky's `NetworkError`, `TimeoutError` or `ResponseSizeError`, as `cause`; a cancelled call throws the abort's own error), `RefusedError` (a status of 400 or more the contract lists, `refusal` holding its status and body only: the headers of a refusal, a `retry-after` say, are not read, and are not checked),
+  `DecodeError` (a listed status whose body or header is not what the contract says; it keeps the `status` and the `body`), `UnlistedError` (a status the contract does not list) and, from a stream, `StreamError`.
+  ky never throws on a status and never retries one: the contract says which are answers.
+- **Options**: `createApi(baseUrl, { ky, maxResponseSize })` or `new XClient(baseUrl, { ky, maxResponseSize })` (`ky` is the instance to extend, with your hooks, headers, timeout and retry;
+  `maxResponseSize` is `client-max-body-bytes`, 16 MiB by default; every body is counted as it is read, and each event of a stream by the same
+  limit, where ky cannot count; a ky instance that `createApi` did not make, or that is made from one by `.extend()`, has the default), and `{ signal, headers, timeout, retry }` on each call. ky's own `timeout` of 10 s stays unless you change it (on the `ky` instance, or on a call with `timeout`, `false` for none): a large upload or a stream that is quiet for longer needs it.
+  The operations work with any ky instance: they say on each call that ky is not to throw on a status.
+
+| TypeSpec | zod / TypeScript |
+|---|---|
+| `string`, `boolean`, `int8` ... `uint32`, `float32`, `float64` | `z.string()`, `z.boolean()`, `z.int()` with the range, `z.int32()`, `z.uint32()`, `z.float32()`, `z.float64()` |
+| `int64`, `uint64`, `integer` | a whole `number`: a JSON number is a double, so one beyond 2^53 is the nearest one (`bigint` would not be what `JSON.parse` gives) |
+| `decimal`, `numeric`, `float` | `z.number()` |
+| `bytes`, `url`, `utcDateTime`, `offsetDateTime`, `plainDate`, `plainTime`, `duration` | `z.base64()`, `z.url()`, `z.iso.datetime({ offset: true })`, `z.iso.date()`, `z.iso.time()`, `z.iso.duration()`: strings, checked, not turned into `Date`s |
+| `@minValue`, `@maxValue`, `@minValueExclusive`, `@maxValueExclusive`, `@minLength`, `@maxLength`, `@pattern`, `@minItems`, `@maxItems`, `@format` (`uuid`, `email`, `uri`, `date-time`, `date`, `time`, `ipv4`, `ipv6`) | `.min`, `.max`, `.gt`, `.lt`, `.regex`, `z.guid()` ... on the type or on the property that states them; `@doc`, `@summary`, `@example` and `@deprecated` are JSDoc |
+| `model` | `z.object` (properties of the models it extends included, in the base's order); `name?: T` is `.optional()`, `T \| null` is `.nullable()`; `@encodedName("application/json", ...)` is the key; `...Record<never>` is `z.strictObject`, `...Record<T>` is `.catchall(T)` |
+| `model Envelope<T>` | one schema for each instance, named as the Rust types are (`EnvelopeOfPet`) |
+| `enum`, a union of literals | `z.enum([...])` for text, a union of `z.literal`s for numbers; a member as a type is its literal |
+| `union` | `z.union([...])` (flattened as the Rust enum is); `T \| null` is `T.nullable()` |
+| `T[]`, `Record<T>`, `[A, B]`, `{}` | `z.array`, `z.record(z.string(), T)`, `z.tuple`, `z.record(z.string(), z.unknown())` |
+| `@path` / `@query` / `@header` / `@cookie` | typed properties of `<Op>Request`, named as the contract's property is, camelCased; sent under the wire name. An array query parameter is `a=1&a=2` when exploded and `a=1,2` when not; a header that can only be one text (`content-type: "multipart/form-data"`) is sent, not asked for |
+| `@body` | `body`, sent as JSON (`body?` is left out when absent); a `bytes` or `File` body is a `Blob`, `Uint8Array` or `ArrayBuffer`; a `multipart/form-data` body is an object of its parts (`UploadFile` for a file: bytes, a `Blob`/`File`, or `{ data, filename?, contentType? }`) |
+| `200..399` / `4xx..5xx` response | an answer / a `RefusedError`; `text/plain` bodies of numbers and booleans are read as such; a 3xx is an answer (redirects are not followed when the contract lists one); a header is a `string`, `string \| undefined` when optional, `string[]` when a list |
+| `SSEStream<Events>` | `AsyncGenerator<Events>`, each event decoded and checked by the type of the variant that its name says |
+
+It refuses what it cannot write faithfully, with a diagnostic that names it, as the Rust files do: `@visibility`, `@encode`, `@discriminated`, a schema that holds itself with no
+model's property between (`model Ids is Ids[]`: zod reads a list or a union where it is written, before the name it holds exists; a tree through a list or a union of the contract's, `model Tree { kids: Kids }` and
+`model Kids is Tree[]`, or `model Branch { kids: Node[] }` and `union Node { Leaf, Branch }`, is written from the list or the union and works), a request body that is neither JSON, bytes nor a form (`text/plain`), a response that is not JSON (`+json` too), `text/plain` or an event stream (a download), a parameter
+or a response header that is not text, a number, a boolean, an enum or a list of them, an event of a union with no name, a response whose status is not one number (`@defaultResponse`, a range), an untyped response (as `untyped-responses` says), and two operations,
+types or streams that would take one name. An operation named like a reserved word (`delete`, `new`) is the function `deleteOp` and the method `delete`; one cannot be named `api`, or like a function of `utils.ts` (`send`, `validate`, `segment`, ...). With a cookie, the
+`Cookie` header is the runtime's to send: a browser drops it.
+
+A date in a header (`utcDateTime`, `offsetDateTime`) is an HTTP date, `Tue, 15 Nov 1994 08:12:31 GMT`, as TypeSpec's `rfc7231` says (and so is a header with `@encode("rfc7231")`):
+a string checked as such, not an ISO 8601 one, which a query parameter and a body still are. A pattern JavaScript cannot read (`(?i)`, as the Rust `regex` crate does) is refused, and one is read as JavaScript reads it without the `u` flag (`\p{L}` is not a class).
+On a browser a listed redirect cannot be read (`fetch` hides it), so use it on Node, Bun or Deno. The other bodies of an operation that streams are bounded where they are read.
+
+Some things are approximate, by what the wire holds. A header that is a list is the values of one header line cut at its commas (a value with a comma in it is cut too). An event's size is
+counted in characters, against `client-max-body-bytes`. A union of models is read as the first variant that takes the value, the ones with the most required properties first, and keeps
+the keys that variant does not list. A model with `@discriminator` is its own properties only, as in the Rust types: a response typed as the base loses what a subtype has more.
+`@format("uuid")` is `z.guid()`: any 8-4-4-4-12 hex text, not only RFC 9562's versions.
+
 ## irpc
 
 `irpc: true` (with `client`) also writes `irpc.rs`: each service as an [irpc](https://docs.rs/irpc) protocol, for the client and the server of it.
@@ -250,7 +358,7 @@ emit: ["@martynovs/typespec-rust-api"]
 output-dir: "{project-root}/../generated"
 options:
   "@martynovs/typespec-rust-api":
-    emitter-output-dir: "{output-dir}/rpc"
+    rust-output-dir: "{output-dir}/rpc"
     server: false                       # no axum in this one
     client: true
     irpc: true
@@ -346,6 +454,8 @@ shape under different parameter names (`/pets/{id}` and `/pets/{petId}`) on rout
 | `max-json-depth` | `32` (at most `128`) | A JSON body that nests deeper (`{` and `[` outside strings) is refused (see `reject-with`) before it is parsed. |
 | `document` | `derived` | `derived`: the document is what utoipa's derives write. `typespec`: schemas written by hand to follow `@typespec/openapi3` more closely (enums as `oneOf` per member when `enum-strategy: annotated`, `format: uint8`, ...). `none`: no document: no `ApiDoc`, no `document()`, no `ToSchema`, no `#[utoipa::path]`, and the generated code does not use utoipa, so it is not a dependency. |
 | `enum-strategy` | `default` | With `document: typespec`, how an enum is written, as `@typespec/openapi3`'s option of the name: `default`, one `enum` of its values; `annotated`, a `oneOf` of `const` members with their `@summary` as `title` and their doc as `description` (OpenAPI 3.1). utoipa holds no `const`, so an annotated enum is put into the finished document as it is, and the schema of the type itself stays a plain `enum`. |
+| `rust-output-dir` | none | Where the Rust files go: setting it writes them. At least one of this and `ts-output-dir` is needed (`emitter-output-dir` is not used). Without it the options that are only for the Rust files (all but `ts-output-dir`, `client-max-body-bytes` and `untyped-responses`) are refused. |
+| `ts-output-dir` | none | Where `schemas.ts`, `client.ts` and `utils.ts` go: setting it writes them (see [The TypeScript client](#the-typescript-client)). `client-max-body-bytes` and `untyped-responses` apply to it too. |
 | `server` | `true` | `false` leaves out `axum.rs`: see [Choosing what is written](#choosing-what-is-written). |
 | `client` | `false` | Also write `client.rs`: see [The client](#the-client). |
 | `irpc` | `false` | With `client`: also write `irpc.rs`, the contract as an irpc protocol: see [irpc](#irpc). |
@@ -410,6 +520,8 @@ and `mount` are axum's. Discriminated unions (`@discriminator`) are not written 
 ```sh
 bun install
 just test       # build, regenerate examples/pets, run its tests (needs rustfmt and cargo)
+just typescript # the TypeScript client of the pet store and of a wide contract: type-checked (strict) and run against stand-in servers; what it refuses
+just typescript-server # the same clients against the real servers of examples/pets and examples/forms, which also reads the forms and files they write (needs cargo)
 just probes     # compile tests/probes: contracts that must be emitted and built, or refused with a named diagnostic
 just check      # fail when the committed generated files are not what the emitter writes
 just webauthn   # the real webauthn-rs-proto types as the bodies and answers of a generated server (needs the crate from crates.io)

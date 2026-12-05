@@ -1,5 +1,5 @@
-/** The emitter's entry point: its library (name and options) and `$onEmit`, which writes `types.rs`, and `axum.rs`, `client.rs` and `irpc.rs` when asked. */
-import { createTypeSpecLibrary, emitFile, NoTarget, paramMessage, resolvePath, type EmitContext } from "@typespec/compiler";
+/** The emitter's entry point: its library (name and options) and `$onEmit`, which writes `types.rs`, and `axum.rs`, `client.rs` and `irpc.rs` when asked, and `schemas.ts` and `client.ts` for TypeScript. */
+import { createTypeSpecLibrary, emitFile, interpolatePath, NoTarget, paramMessage, resolvePath, type EmitContext } from "@typespec/compiler";
 import { getAllHttpServices } from "@typespec/http";
 import pkg from "../package.json" with { type: "json" };
 import { Refusal } from "./config.js";
@@ -8,6 +8,7 @@ import { options, resolveConfig, type EmitterOptions } from "./options.js";
 import { generatedNotice } from "./rust.js";
 import { typesHeader } from "./types/templates.js";
 import { TypeWriter } from "./types/writer.js";
+import { generateTypeScript } from "./typescript/index.js";
 
 export type { EmitterOptions } from "./options.js";
 
@@ -25,19 +26,45 @@ export async function $onEmit(context: EmitContext<EmitterOptions>) {
   if ("error" in resolved) return refuse(resolved.error);
   const { config } = resolved;
   const [services] = getAllHttpServices(program);
-  const types = new TypeWriter(program, config);
-  let files: ReturnType<typeof generate>;
+  // A directory is written as `tspconfig.yaml`'s own are (`{project-root}`, `{output-dir}`), and a relative one is from the project root (`emitter-output-dir` is not used).
+  const dirOf = (dir: string | undefined): string => {
+    if (dir === undefined) return "";
+    const filled = interpolatePath(dir, { "project-root": program.projectRoot, "output-dir": program.compilerOptions.outputDir, "emitter-name": $lib.name });
+    if (/[{}]/.test(filled)) throw new Error(`${filled} has a variable that is not one of {project-root}, {output-dir}`);
+    return resolvePath(program.projectRoot, filled);
+  };
+  let rustDir: string, tsDir: string;
   try {
-    files = generate(program, config, { rust: (t) => types.rust(t), untyped: (ty) => types.untyped(ty), known: (name) => types.defs.has(name), displayable: (ty) => types.displayable(ty), hidden: () => types.hidden, closure: (roots) => types.closure(roots), mappedHeld: (names) => types.mappedHeld(names), generic: (name) => types.genericStructs.has(name), uploadFile: () => types.uploadFile(), contractScalars: () => types.contractScalarStructs(), contractScalarNames: () => types.contractScalarNames() }, services);
+    rustDir = dirOf(config.rustOutputDir);
+    tsDir = dirOf(config.tsOutputDir);
+  } catch (error) {
+    return refuse(`rust-output-dir and ts-output-dir: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const write = (dir: string, name: string, content: string) => emitFile(program, { path: resolvePath(dir, name), content });
+  // Both languages are read before either is written: a contract one cannot carry writes nothing.
+  let rust: Record<string, string> = {};
+  let typescript: Record<string, string> = {};
+  try {
+    if (config.rust) rust = await rustFiles();
+    if (config.typescript) typescript = generateTypeScript(program, config, services);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return refuse(error.message);
   }
-  const unused = [...config.typeMap.keys()].filter((name) => !types.mappedKeys.has(name));
-  if (unused.length) return refuse(`type-map: ${unused.join(", ")} name no model, enum or scalar of the contract (a template is not mapped; a union cannot be)`);
-  const write = (name: string, content: string) => emitFile(program, { path: resolvePath(context.emitterOutputDir, name), content });
-  await write("types.rs", `${generatedNotice(config.generator)}\n${typesHeader}\n${types.resolveEq([...types.defs.values()].join("\n\n"))}\n`);
-  if (config.server) await write("axum.rs", files.axum);
-  if (files.client !== undefined) await write("client.rs", files.client);
-  if (files.irpc !== undefined) await write("irpc.rs", files.irpc);
+  for (const [name, content] of Object.entries(rust)) await write(rustDir, name, content);
+  for (const [name, content] of Object.entries(typescript)) await write(tsDir, name, content);
+
+  /** The Rust files: `types.rs`, and the others the options ask for. */
+  async function rustFiles(): Promise<Record<string, string>> {
+    const types = new TypeWriter(program, config);
+    const files = generate(program, config, { rust: (t) => types.rust(t), untyped: (ty) => types.untyped(ty), known: (name) => types.defs.has(name), displayable: (ty) => types.displayable(ty), hidden: () => types.hidden, closure: (roots) => types.closure(roots), mappedHeld: (names) => types.mappedHeld(names), generic: (name) => types.genericStructs.has(name), uploadFile: () => types.uploadFile(), contractScalars: () => types.contractScalarStructs(), contractScalarNames: () => types.contractScalarNames() }, services);
+    const unused = [...config.typeMap.keys()].filter((name) => !types.mappedKeys.has(name));
+    if (unused.length) throw new Refusal(`type-map: ${unused.join(", ")} name no model, enum or scalar of the contract (a template is not mapped; a union cannot be)`);
+    return {
+      "types.rs": `${generatedNotice(config.generator)}\n${typesHeader}\n${types.resolveEq([...types.defs.values()].join("\n\n"))}\n`,
+      ...(config.server ? { "axum.rs": files.axum } : {}),
+      ...(files.client !== undefined ? { "client.rs": files.client } : {}),
+      ...(files.irpc !== undefined ? { "irpc.rs": files.irpc } : {}),
+    };
+  }
 }

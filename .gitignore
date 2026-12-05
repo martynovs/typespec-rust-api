@@ -8,3 +8,4 @@ examples/*/target
 .probes
 .probes-*
 tmp
+tests/typescript/generated

@@ -1,7 +1,7 @@
 {
   "name": "@martynovs/typespec-rust-api",
   "version": "0.5.0",
-  "description": "A TypeSpec emitter that writes the Rust of an API from its contract: serde wire types, an axum server, an HTTP client, an irpc protocol and the OpenAPI document.",
+  "description": "A TypeSpec emitter that writes the Rust of an API from its contract (serde wire types, an axum server, an HTTP client, an irpc protocol, the OpenAPI document) and a TypeScript client (zod schemas, a ky client).",
   "keywords": [
     "typespec",
     "emitter",
@@ -10,7 +10,10 @@
     "irpc",
     "client",
     "utoipa",
-    "openapi"
+    "openapi",
+    "typescript",
+    "zod",
+    "ky"
   ],
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -53,6 +56,7 @@
     "@typespec/streams": ">=0.87.0 <1"
   },
   "devDependencies": {
+    "@types/bun": "^1.4.5",
     "@types/node": "^22.0.0",
     "@typespec/compiler": "1.17.0",
     "@typespec/events": "0.87.0",
@@ -61,7 +65,9 @@
     "@typespec/openapi3": "1.17.0",
     "@typespec/sse": "0.87.0",
     "@typespec/streams": "0.87.0",
-    "typescript": "^5.6.0"
+    "ky": "^2.2.0",
+    "typescript": "^5.6.0",
+    "zod": "^4.6.7"
   },
   "publishConfig": {
     "access": "public"

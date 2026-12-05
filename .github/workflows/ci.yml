@@ -16,7 +16,10 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: examples/pets
+          workspaces: |
+            examples/pets
+            examples/split
+            examples/forms
       - uses: extractions/setup-just@v2
       - run: bun install --frozen-lockfile
       - run: just typecheck
@@ -24,5 +27,9 @@ jobs:
       - run: just check
       # Builds the example against the generated code and checks its document against @typespec/openapi3's.
       - run: just test
+      # The TypeScript client of the pet store and of a wide contract: type-checked under strict flags and run against stand-in servers.
+      - run: just typescript
+      # And against the real server of the example.
+      - run: just typescript-server
       # Every contract of tests/probes is emitted and built, or refused with the diagnostic it names, in both document modes.
       - run: just probes

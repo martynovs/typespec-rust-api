@@ -26,7 +26,7 @@ for dir in tests/probes/*/; do
   out="$work/$name"
   log="$work/$name.log"
   rm -rf "$out"
-  if bun x tsp compile "$dir" --emit "$root" --output-dir "$out" \
+  if bun x tsp compile "$dir" --emit "$root" --output-dir "$out" --option "@martynovs/typespec-rust-api.rust-output-dir=$out/rust" \
     --option "@martynovs/typespec-rust-api.types-path=crate::$id::types" \
     --option "@martynovs/typespec-rust-api.document=$mode" --option "@martynovs/typespec-rust-api.client=true" --option "@martynovs/typespec-rust-api.client-path=crate::$id::client" ${irpc[@]+"${irpc[@]}"} ${extra[@]+"${extra[@]}"} >"$log" 2>&1; then compiled=1; else compiled=0; fi
   if [ -f "$dir/refuse.txt" ]; then

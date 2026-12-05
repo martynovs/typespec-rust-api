@@ -31,13 +31,13 @@ const RESERVED = new Set([
   "Eq", "PartialEq", "Serialize", "Deserialize", "Value", "Object", "Decimal", "UploadFile",
 ]);
 
-type Flat = [string | symbol, Type & { kind: "UnionVariant" }][];
+export type Flat = [string | symbol, Type & { kind: "UnionVariant" }][];
 
 /** A union's flat variants, once: a union that more than one union refers to is not read again for each. A ring is never cached. */
 const flattened = new WeakMap<Type, Flat>();
 
 /** The variants of a flat list with the named literal unions among them spread too (`Kinds | "x"` is `"a" | "b" | "x"`), once each. */
-function deepVariants(flat: Flat): Flat {
+export function deepVariants(flat: Flat): Flat {
   const seen = new Set<Type>();
   const walked = new Set<Type>(); // a union that more than one lists is walked once, or a chain of them would take time doubling with its length
   const out: Flat = [];
@@ -58,7 +58,7 @@ function deepVariants(flat: Flat): Flat {
 }
 
 /** Whether a flat list of variants is string literals (and `null`) only, named literal unions among them included: a string enum. */
-const onlyLiterals = (flat: Flat) => {
+export const onlyLiterals = (flat: Flat) => {
   const leaves = deepVariants(flat);
   return leaves.some(([, v]) => v.type.kind === "String") && leaves.every(([, v]) => v.type.kind === "String" || isNull(v.type));
 };
@@ -72,7 +72,7 @@ const isLiteralUnion = (u: Type & { kind: "Union" }) => !!u.name && onlyLiterals
  * by one union only to be tried by another, and two unions cannot read each other for ever. A union that includes itself, however far
  * down, has no end and is refused. A variant that comes twice (the same type from two unions) is one.
  */
-function flattenUnion(t: Type & { kind: "Union" }, path: Type[] = [t]): Flat {
+export function flattenUnion(t: Type & { kind: "Union" }, path: Type[] = [t]): Flat {
   const known = flattened.get(t);
   if (known) return known;
   const out: Flat = [];
@@ -189,7 +189,7 @@ function unionIsNullable(t: Type & { kind: "Union" }, seen = new Set<Type>()): b
 
 /** The properties of a model after those of the models it extends, base first. */
 /** The element of an `Array` or `Record`: what its indexer says, or in a template's declaration the template's argument. */
-function elementOf(t: Model): Type | undefined {
+export function elementOf(t: Model): Type | undefined {
   if (t.indexer) return t.indexer.value;
   // Only the standard `Array` and `Record`: a model of the contract may be named so.
   const arg = (t.name === "Array" || t.name === "Record") && t.namespace?.name === "TypeSpec" && t.templateMapper ? t.templateMapper.args[0] : undefined;
@@ -213,15 +213,15 @@ function topLevelCommas(args: string): string[] {
   return out;
 }
 
-function ownAndInherited(t: Model): ModelProperty[] {
+export function ownAndInherited(t: Model): ModelProperty[] {
   // A property a model declares again (`@override`) replaces the base's, in the base's place.
   const all = new Map<string, ModelProperty>();
   for (const p of [...(t.baseModel ? ownAndInherited(t.baseModel) : []), ...t.properties.values()]) all.set(p.name, p);
   return [...all.values()];
 }
 
-const isNull = (t: Type) => t.kind === "Intrinsic" && t.name === "null";
-const isNever = (t: Type) => t.kind === "Intrinsic" && t.name === "never";
+export const isNull = (t: Type) => t.kind === "Intrinsic" && t.name === "null";
+export const isNever = (t: Type) => t.kind === "Intrinsic" && t.name === "never";
 
 /** Writes the Rust type each TypeSpec type is, defining it (once) in `defs` when it has a name. */
 export class TypeWriter {

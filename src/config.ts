@@ -12,6 +12,14 @@ export interface Config {
   rejectWith?: string;
   /** Whether a type derives `Eq` when every part of it is `Eq`. */
   deriveEq: boolean;
+  /** Whether the Rust files are written: `types.rs` and what the options below ask for. */
+  rust: boolean;
+  /** Whether `schemas.ts` (zod) and `client.ts` (ky) are written. */
+  typescript: boolean;
+  /** Where the Rust files go, as written (undefined: there are none). */
+  rustOutputDir?: string;
+  /** Where the TypeScript files go, as written. */
+  tsOutputDir?: string;
   /** Whether `client.rs` is written: a client of the contract over a transport. */
   client: boolean;
   /** Whether \`axum.rs\` is written: the endpoints of the contract. */

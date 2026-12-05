@@ -5,7 +5,7 @@ emit:
 output-dir: "{project-root}/generated"
 options:
   "@martynovs/typespec-rust-api":
-    emitter-output-dir: "{output-dir}/rust"
+    rust-output-dir: "{output-dir}/rust"
     client: true
     client-reqwest: true
     irpc: true

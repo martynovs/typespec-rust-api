@@ -18,7 +18,7 @@ for mode in ${@:-derived typespec}; do
       --option "@martynovs/typespec-rust-api.type-map.$type.schema=contract"
       --option "@martynovs/typespec-rust-api.type-map.$type.partial-eq=false")
   done
-  (cd "$root" && bun x tsp compile "$work/contract" --emit "$root" --output-dir "$work/out" \
+  (cd "$root" && bun x tsp compile "$work/contract" --emit "$root" --output-dir "$work/out" --option "@martynovs/typespec-rust-api.rust-output-dir=$work/out/rust" \
     --option "@martynovs/typespec-rust-api.types-path=crate::gateway::types" \
     --option "@martynovs/typespec-rust-api.document=$mode" --option "@martynovs/typespec-rust-api.client=true" \
     --option "@martynovs/typespec-rust-api.client-path=crate::gateway::client" "${maps[@]}")
