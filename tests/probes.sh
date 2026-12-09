@@ -11,24 +11,41 @@ failed=0
 modules=()
 indent() { tail -8 "$1" | while IFS= read -r line; do echo "    $line"; done; }
 mode=${DOCUMENT:-derived}
-for dir in tests/probes/*/; do
-  name=$(basename "$dir")
-  # `only.txt` names the document modes a probe is for (a probe whose refusal is about a document is for `derived` and `typespec`).
-  if [ -f "$dir/only.txt" ] && ! grep -qw -- "$mode" "$dir/only.txt"; then continue; fi
+# One probe is emitted into $work/NAME (its log is $work/NAME.log, and $work/NAME.compiled holds 1 if it was emitted, else 0). The emits do not depend on each other and `tsp compile`
+# is most of the time of this script, so they run in parallel (PROBE_JOBS, default the number of cores); what each one says is read afterwards, in order.
+emit_one() {
+  local name=$1 compiled
+  local dir="tests/probes/$name/" id=${1//-/_}
+  local out="$work/$name" log="$work/$name.log"
   # `options.txt` holds more emitter options, one `name=value` per line.
-  extra=()
+  local extra=() irpc=() line
   # `no-irpc.txt` leaves the irpc protocol out of a probe (the contract has what a protocol cannot carry).
-  irpc=(); [ -f "$dir/no-irpc.txt" ] || irpc=(--option "@martynovs/typespec-rust-api.irpc=true")
+  [ -f "$dir/no-irpc.txt" ] || irpc=(--option "@martynovs/typespec-rust-api.irpc=true")
   if [ -f "$dir/options.txt" ]; then
     while IFS= read -r line; do [ -n "$line" ] && extra+=(--option "@martynovs/typespec-rust-api.$line"); done <"$dir/options.txt"
   fi
-  id=${name//-/_}
-  out="$work/$name"
-  log="$work/$name.log"
   rm -rf "$out"
   if bun x tsp compile "$dir" --emit "$root" --output-dir "$out" --option "@martynovs/typespec-rust-api.rust-output-dir=$out/rust" \
     --option "@martynovs/typespec-rust-api.types-path=crate::$id::types" \
     --option "@martynovs/typespec-rust-api.document=$mode" --option "@martynovs/typespec-rust-api.client=true" --option "@martynovs/typespec-rust-api.client-path=crate::$id::client" ${irpc[@]+"${irpc[@]}"} ${extra[@]+"${extra[@]}"} >"$log" 2>&1; then compiled=1; else compiled=0; fi
+  echo "$compiled" >"$work/$name.compiled"
+}
+export -f emit_one
+export root work mode
+names=()
+for dir in tests/probes/*/; do
+  name=$(basename "$dir")
+  # `only.txt` names the document modes a probe is for (a probe whose refusal is about a document is for `derived` and `typespec`).
+  if [ -f "$dir/only.txt" ] && ! grep -qw -- "$mode" "$dir/only.txt"; then continue; fi
+  names+=("$name")
+done
+printf '%s\n' "${names[@]}" | xargs -P "${PROBE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" -I{} bash -c 'emit_one "$1"' _ {}
+for name in "${names[@]}"; do
+  dir="tests/probes/$name/"
+  id=${name//-/_}
+  out="$work/$name"
+  log="$work/$name.log"
+  compiled=$(cat "$work/$name.compiled")
   if [ -f "$dir/refuse.txt" ]; then
     want=$(cat "$dir/refuse.txt")
     if [ "$compiled" = 1 ] || ! grep -qF -- "$want" "$log"; then
@@ -102,16 +119,27 @@ reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 utoipa = "6"
 
 [lints.rust]
+warnings = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(no_document)', 'cfg(document_typespec)'] }
 TOML
+# The mode is a cfg of this crate and of nothing else: RUSTFLAGS would make every dependency a different build in each mode, which a target directory
+# the three modes share could not reuse (and `warnings = "deny"` above is what `-D warnings` was, for this crate only).
+case "${DOCUMENT:-derived}" in
+  none) cfg=no_document ;;
+  typespec) cfg=document_typespec ;;
+  *) cfg= ;;
+esac
+if [ -n "$cfg" ]; then
+  printf 'fn main() {\n    println!("cargo:rustc-cfg=%s");\n}\n' "$cfg" >"$work/crate/build.rs"
+else
+  printf 'fn main() {}\n' >"$work/crate/build.rs"
+fi
 if [ "${DOCUMENT:-derived}" = none ]; then
   # No document means no utoipa: the crate must build without it.
   grep -v '^utoipa' "$work/crate/Cargo.toml" >"$work/crate/Cargo.toml.new" && mv "$work/crate/Cargo.toml.new" "$work/crate/Cargo.toml"
-  export RUSTFLAGS="-D warnings --cfg no_document"
-  export RUSTDOCFLAGS="--cfg no_document"
-else
-  # A test of what only a `typespec` document says is for that mode.
-  export RUSTFLAGS="-D warnings${DOCUMENT:+ --cfg document_$DOCUMENT}"
 fi
+# One target directory for the three modes: what they have in common (the dependencies) is built once.
+export CARGO_TARGET_DIR="$root/.probes-target"
+unset RUSTFLAGS RUSTDOCFLAGS
 [ -f "$work/crate/Cargo.lock" ] || cp examples/pets/Cargo.lock "$work/crate/Cargo.lock"
 cargo test --manifest-path "$work/crate/Cargo.toml" 2>&1 | tail -25

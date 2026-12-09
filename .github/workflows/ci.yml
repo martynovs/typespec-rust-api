@@ -20,6 +20,8 @@ jobs:
             examples/pets
             examples/split
             examples/forms
+          # The crate every contract of tests/probes is built into, in each document mode, shares this one target directory.
+          cache-directories: .probes-target
       - uses: extractions/setup-just@v2
       - run: bun install --frozen-lockfile
       - run: just typecheck
@@ -31,5 +33,5 @@ jobs:
       - run: just typescript
       # And against the real server of the example.
       - run: just typescript-server
-      # Every contract of tests/probes is emitted and built, or refused with the diagnostic it names, in both document modes.
+      # Every contract of tests/probes is emitted and built, or refused with the diagnostic it names, in each of the three document modes.
       - run: just probes
