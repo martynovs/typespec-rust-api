@@ -20,6 +20,8 @@ export interface Config {
   rustOutputDir?: string;
   /** Where the TypeScript files go, as written. */
   tsOutputDir?: string;
+  /** Where `utils.ts` goes, as written, when the contracts share it (undefined: beside `client.ts`). */
+  tsUtilsDir?: string;
   /** Whether `client.rs` is written: a client of the contract over a transport. */
   client: boolean;
   /** Whether \`axum.rs\` is written: the endpoints of the contract. */

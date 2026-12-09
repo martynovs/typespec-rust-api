@@ -15,6 +15,11 @@ export interface EmitterOptions {
    * A relative path is from the project root; `{project-root}` and `{output-dir}` are filled in.
    */
   "ts-output-dir"?: string;
+  /**
+   * Where `utils.ts` (the errors and helpers every client imports, the same for every contract) goes, when it is not `ts-output-dir`: contracts written to directories of their own
+   * share one, and each `client.ts` imports it from there. Needs `ts-output-dir`; the same directory for every contract, written by one version of the emitter.
+   */
+  "ts-utils-dir"?: string;
   /** Rust path of the module that holds `types.rs`. Default `crate::types`. */
   "types-path"?: string;
   /** Rust path of the type handlers refuse with (`IntoResponse`, `From<StatusCode>`). Default: one `axum.rs` defines. */
@@ -102,6 +107,7 @@ export const options: JSONSchemaType<EmitterOptions> = {
   additionalProperties: false,
   properties: {
     "rust-output-dir": { type: "string", nullable: true, description: "Where the Rust files go; setting it writes them. emitter-output-dir is not used: set this and/or ts-output-dir." },
+    "ts-utils-dir": { type: "string", nullable: true, description: "Where utils.ts goes when it is shared by contracts written to directories of their own; each client.ts imports it from there." },
     "ts-output-dir": { type: "string", nullable: true, description: "Where schemas.ts (zod), client.ts (ky) and utils.ts go; setting it writes them." },
     "types-path": { type: "string", nullable: true, description: "Rust path of the module that holds `types.rs`.", default: "crate::types" },
     "refusal-type": { type: "string", nullable: true, description: "Rust path of the type handlers refuse with." },
@@ -183,7 +189,8 @@ function readTypeMap(raw: EmitterOptions["type-map"]): { map: Map<string, TypeMa
 
 /** The settings the writers read, from what the user wrote in `tspconfig.yaml`, or the message of the first thing that cannot be. */
 export function resolveConfig(o: EmitterOptions, generator: string): { config: Config } | { error: string } {
-  for (const dir of ["rust-output-dir", "ts-output-dir"] as const) {
+  if (o["ts-utils-dir"] !== undefined && o["ts-output-dir"] === undefined) return { error: "ts-utils-dir is where the TypeScript files share utils.ts: it needs ts-output-dir" };
+  for (const dir of ["rust-output-dir", "ts-output-dir", "ts-utils-dir"] as const) {
     if (o[dir] !== undefined && !o[dir]!.trim()) return { error: `${dir} is empty: give the directory the files go to` };
   }
   // A directory asked for is a language asked for: `emitter-output-dir` is not used.
@@ -192,7 +199,7 @@ export function resolveConfig(o: EmitterOptions, generator: string): { config: C
   if (!rust && !typescript) return { error: "nothing is written: set rust-output-dir (the Rust files) and/or ts-output-dir (schemas.ts, client.ts and utils.ts); emitter-output-dir is not used" };
   if (!rust) {
     // What is left of the options is what the Rust files are for.
-    const rustOnly = (Object.keys(o) as (keyof EmitterOptions)[]).filter((name) => name !== "ts-output-dir" && name !== "client-max-body-bytes" && name !== "untyped-responses" && name !== "skip-unsupported-operations" && o[name] !== undefined);
+    const rustOnly = (Object.keys(o) as (keyof EmitterOptions)[]).filter((name) => name !== "ts-output-dir" && name !== "ts-utils-dir" && name !== "client-max-body-bytes" && name !== "untyped-responses" && name !== "skip-unsupported-operations" && o[name] !== undefined);
     if (rustOnly.length) return { error: `no rust-output-dir leaves the Rust files out, which ${rustOnly.join(", ")} ${rustOnly.length > 1 ? "are" : "is"} for: set rust-output-dir to write them too` };
   }
   const typesPath = o["types-path"] ?? "crate::types";
@@ -227,6 +234,7 @@ export function resolveConfig(o: EmitterOptions, generator: string): { config: C
       typescript,
       rustOutputDir: o["rust-output-dir"],
       tsOutputDir: o["ts-output-dir"],
+      tsUtilsDir: o["ts-utils-dir"],
       server: o.server ?? true,
       client: o.client ?? false,
       clientReqwest: o["client-reqwest"] ?? false,

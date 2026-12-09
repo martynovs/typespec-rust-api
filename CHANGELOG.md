@@ -1,5 +1,8 @@
 # Changes
 
+**0.6.4**
+- New option `ts-utils-dir`: where `utils.ts` goes when contracts written to directories of their own share it. It is written there only, and each `client.ts` imports it by a relative path, so a project of many contracts has one copy of the errors and helpers and not one for each.
+
 **0.6.3**
 - TypeScript client: a model closed with `@extension("additionalProperties", false)`, or that extends one, is `z.strictObject`: a key it does not list is a `DecodeError`, not dropped. It was an open `z.object`. A closed model stays closed as the variant of a union.
 - **Breaking:** the errors of the TypeScript client carry the status and the place, never the response. `DecodeError.body` and `UnlistedError.body` are gone (a failed test prints the error, and a body can hold a token); the message of a decode error names the field or the header and not its value, and `cause` is a zod error only (never the `SyntaxError` of `JSON.parse`, which quotes the start of the text). `RefusedError` still carries the body the contract lists for the refusal, typed.

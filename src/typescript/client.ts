@@ -22,7 +22,7 @@ const fnName = (o: Op) => (isReserved(o.method) ? `${o.method}Op` : o.method);
 /** The two files of the client: what it throws and sends and reads with, which is the same for every contract, and the contract's own part. */
 export interface ClientFiles { client: string; utils: string }
 
-export function clientFile(config: Config, writer: SchemaWriter, services: Service[]): ClientFiles {
+export function clientFile(config: Config, writer: SchemaWriter, services: Service[], utilsModule = "./utils.js"): ClientFiles {
   const notice = generatedNotice(config.generator);
   const utils = runtime.utilsFile(notice);
   const fromUtils = runtime.exportsOf(utils);
@@ -414,15 +414,15 @@ export function createApi(baseUrl: string | URL, options: ClientOptions = {}): K
     ...(named("KyInstance") || named("KyOptions") ? [`import type { ${[named("KyInstance") ? "KyInstance" : "", named("KyOptions") ? "Options as KyOptions" : ""].filter(Boolean).join(", ")} } from "ky";`] : []),
     ...(new RegExp(`${before}z\\.`).test(code) ? ['import { z } from "zod";'] : []),
     ...(new RegExp(`${before}s\\.[A-Za-z_$]`).test(code) ? ['import * as s from "./schemas.js";'] : []),
-    ...importFrom("./utils.js", fromUtils.values, fromUtils.functions, fromUtils.types),
+    ...importFrom(utilsModule, fromUtils.values, fromUtils.functions, fromUtils.types),
   ];
   const limit = /\bMAX_BODY_BYTES\b/.test(code) ? `\n/** The most of a response body (or of a line of an event stream) that is read: ${config.clientMaxBodyBytes} bytes, as the emitter was told. */\nconst MAX_BODY_BYTES = ${config.clientMaxBodyBytes};\n` : "";
   const client = `${notice}
 ${imports.join("\n")}
 
 // What the client throws, and what a client and a call are given.
-export { ${runtime.errorNames().join(", ")} } from "./utils.js";
-export type { Bytes, CallOptions, ClientOptions, UploadFile } from "./utils.js";
+export { ${runtime.errorNames().join(", ")} } from "${utilsModule}";
+export type { Bytes, CallOptions, ClientOptions, UploadFile } from "${utilsModule}";
 ${limit}
 ${content}`;
   return { client, utils };

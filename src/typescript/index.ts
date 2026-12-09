@@ -28,7 +28,7 @@ function declared(program: Program, ns: Namespace, writer: SchemaWriter) {
 }
 
 /** The files of the TypeScript client, by name: `schemas.ts` always, and `client.ts` with the `utils.ts` it imports when the contract has a service. */
-export function generateTypeScript(program: Program, config: Config, services: HttpService[]): { files: Record<string, string>; skipped: string[] } {
+export function generateTypeScript(program: Program, config: Config, services: HttpService[], utilsModule = "./utils.js"): { files: Record<string, string>; skipped: string[] } {
   const writer = new SchemaWriter(program);
   const problems: string[] = [];
   /** The operations left out (with `skip-unsupported-operations`), and why. */
@@ -50,7 +50,7 @@ export function generateTypeScript(program: Program, config: Config, services: H
       try {
         const o = readOp(program, config.allowUntyped, (t) => writer.untyped(t), problems, svc.namespace, op);
         // An operation is tried on its own, with schemas of its own, before it is part of the client: one that cannot be written is left out whole.
-        if (config.skipUnsupported) clientFile(config, new SchemaWriter(program), [{ name, doc: undefined, ops: [o] }]);
+        if (config.skipUnsupported) clientFile(config, new SchemaWriter(program), [{ name, doc: undefined, ops: [o] }], utilsModule);
         ops.push(o);
       } catch (error) {
         if (!config.skipUnsupported || !(error instanceof Refusal)) throw error;
@@ -66,6 +66,6 @@ export function generateTypeScript(program: Program, config: Config, services: H
     written.push({ name, doc: getDoc(program, svc.namespace), ops });
   }
   if (problems.length) throw new Refusal(`untyped responses are not generated; name their shape in the contract:\n  ${problems.join("\n  ")}`);
-  const client = written.length ? clientFile(config, writer, written) : undefined;
+  const client = written.length ? clientFile(config, writer, written, utilsModule) : undefined;
   return { files: { "schemas.ts": writer.file(config.generator), ...(client ? { "client.ts": client.client, "utils.ts": client.utils } : {}) }, skipped };
 }

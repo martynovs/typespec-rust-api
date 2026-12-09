@@ -1,4 +1,5 @@
 /** The emitter's entry point: its library (name and options) and `$onEmit`, which writes `types.rs`, and `axum.rs`, `client.rs` and `irpc.rs` when asked, and `schemas.ts` and `client.ts` for TypeScript. */
+import { relative, sep } from "node:path";
 import { createTypeSpecLibrary, emitFile, interpolatePath, NoTarget, paramMessage, resolvePath, type EmitContext } from "@typespec/compiler";
 import { getAllHttpServices } from "@typespec/http";
 import pkg from "../package.json" with { type: "json" };
@@ -36,28 +37,32 @@ export async function $onEmit(context: EmitContext<EmitterOptions>) {
     if (/[{}]/.test(filled)) throw new Error(`${filled} has a variable that is not one of {project-root}, {output-dir}`);
     return resolvePath(program.projectRoot, filled);
   };
-  let rustDir: string, tsDir: string;
+  let rustDir: string, tsDir: string, utilsDir: string;
   try {
     rustDir = dirOf(config.rustOutputDir);
     tsDir = dirOf(config.tsOutputDir);
+    utilsDir = config.tsUtilsDir === undefined ? tsDir : dirOf(config.tsUtilsDir);
   } catch (error) {
     return refuse(`rust-output-dir and ts-output-dir: ${error instanceof Error ? error.message : String(error)}`);
   }
   const write = (dir: string, name: string, content: string) => emitFile(program, { path: resolvePath(dir, name), content });
+  // The module `client.ts` imports the errors and helpers from: beside it, or the shared one, by a path relative to it.
+  const toUtils = relative(tsDir, utilsDir).split(sep).join("/");
+  const utilsModule = !toUtils ? "./utils.js" : `${toUtils.startsWith(".") ? toUtils : `./${toUtils}`}/utils.js`;
   // Both languages are read before either is written: a contract one cannot carry writes nothing.
   let rust: Record<string, string> = {};
   let typescript: Record<string, string> = {};
   let skipped: string[] = [];
   try {
     if (config.rust) rust = await rustFiles();
-    if (config.typescript) ({ files: typescript, skipped } = generateTypeScript(program, config, services));
+    if (config.typescript) ({ files: typescript, skipped } = generateTypeScript(program, config, services, utilsModule));
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return refuse(error.message);
   }
   for (const message of skipped) $lib.reportDiagnostic(program, { code: "skipped", format: { message }, target: NoTarget });
   for (const [name, content] of Object.entries(rust)) await write(rustDir, name, content);
-  for (const [name, content] of Object.entries(typescript)) await write(tsDir, name, content);
+  for (const [name, content] of Object.entries(typescript)) await write(name === "utils.ts" ? utilsDir : tsDir, name, content);
 
   /** The Rust files: `types.rs`, and the others the options ask for. */
   async function rustFiles(): Promise<Record<string, string>> {

@@ -77,4 +77,30 @@ else
   echo "ok   skip-on (two operations left out, one written)"
 fi
 
+# Contracts in directories of their own share one utils.ts: it is written to ts-utils-dir only, and each client.ts imports it by a relative path.
+for n in a b; do
+  mkdir -p "$work/shared-$n"
+  cat >"$work/shared-$n/main.tsp" <<TSP
+import "@typespec/http";
+using Http;
+@service(#{ title: "Shared$n" })
+namespace Shared$n;
+model Pet { name: string }
+@route("/pet") @get op getPet(): Pet;
+TSP
+done
+find "$work/shared" -type f -delete 2>/dev/null || true
+shared_ok=1
+for n in a b; do
+  if ! bun x tsp compile "$work/shared-$n" --emit "$root" --output-dir "$work/shared/out-$n" --option "@martynovs/typespec-rust-api.ts-output-dir=$work/shared/$n" --option "@martynovs/typespec-rust-api.ts-utils-dir=$work/shared/utils" >"$work/shared-$n.log" 2>&1; then
+    echo "FAIL shared-utils: $n did not compile"; tail -5 "$work/shared-$n.log" | sed 's/^/    /'; shared_ok=0
+  elif [ -e "$work/shared/$n/utils.ts" ]; then
+    echo "FAIL shared-utils: $n has a utils.ts of its own"; shared_ok=0
+  elif ! grep -q 'from "../utils/utils.js"' "$work/shared/$n/client.ts"; then
+    echo "FAIL shared-utils: the client of $n does not import ../utils/utils.js"; shared_ok=0
+  fi
+done
+if [ ! -f "$work/shared/utils/utils.ts" ]; then echo "FAIL shared-utils: the shared utils.ts is not written"; shared_ok=0; fi
+if [ "$shared_ok" = 1 ]; then echo "ok   shared-utils (one utils.ts, imported by both)"; else failed=1; fi
+
 [ "$failed" = 0 ]
