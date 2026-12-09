@@ -110,15 +110,18 @@ test("a status the contract does not list is its own error", async () => {
   const error = await getPet(client, { id: "p1" }).catch((e: unknown) => e);
   expect(error).toBeInstanceOf(UnlistedError);
   expect((error as UnlistedError).status).toBe(503);
-  expect((error as UnlistedError).body).toBe("down");
+  // the body of the answer is in no field of the error, and not in what it prints
+  expect(JSON.stringify({ ...(error as UnlistedError) })).not.toContain("down");
+  expect(String(error)).not.toContain("down");
 });
 
-test("a body that is not what the contract says is a decode error that keeps the body", async () => {
+test("a body that is not what the contract says is a decode error that names the field and not the body", async () => {
   answer = () => json({ id: "p1", name: 7 });
   const error = await getPet(client, { id: "p1" }).catch((e: unknown) => e);
   expect(error).toBeInstanceOf(DecodeError);
   expect((error as DecodeError).status).toBe(200);
-  expect((error as DecodeError).body).toContain("\"name\":7");
+  expect((error as DecodeError).message).toContain("name");
+  expect(JSON.stringify({ ...(error as DecodeError) })).not.toContain("\"name\":7");
   answer = () => new Response("not json", { status: 200 });
   await expect(getPet(client, { id: "p1" })).rejects.toBeInstanceOf(DecodeError);
 });

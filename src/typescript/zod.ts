@@ -5,6 +5,7 @@ import {
   type Model, type ModelProperty, type Program, type Type, type Union,
 } from "@typespec/compiler";
 import { getVisibilitySuffix, isVisible, Visibility } from "@typespec/http";
+import { getExtensions } from "@typespec/openapi";
 import { Refusal } from "../config.js";
 import { deepVariants, elementOf, flattenUnion, isNever, isNull, onlyLiterals, ownAndInherited } from "../types/writer.js";
 import { extensionSchema, type JsonSchema, refTarget } from "./extension.js";
@@ -509,7 +510,7 @@ export class SchemaWriter {
       };
       // (`{}` is a map of anything, which has no `.loose()`; a model with no property is an object, which has.)
       const isMap = (v: Type) => v.kind === "Model" && !v.name && !v.indexer && v.properties.size === 0;
-      const members = nonNull.map(([, v]) => ({ size: objectSize(v.type), code: objectSize(v.type) > 0 && !isMap(v.type) && !(v.type as any).indexer ? `${this.expr(v.type)}.loose()` : this.expr(v.type) }));
+      const members = nonNull.map(([, v]) => ({ size: objectSize(v.type), code: objectSize(v.type) > 0 && !isMap(v.type) && !(v.type as any).indexer && !(v.type.kind === "Model" && this.closedByExtension(v.type)) ? `${this.expr(v.type)}.loose()` : this.expr(v.type) }));
       const objects = members.filter((m) => m.size > 0).sort((a, b) => b.size - a.size);
       inner = `z.union([${[...members.filter((m) => m.size === 0), ...objects].map((m) => m.code).join(", ")}])`;
     }
@@ -590,6 +591,14 @@ export class SchemaWriter {
     return target !== t && t.indexer?.key.name === "integer" && t.properties.size === 0 ? this.refine(defined, "array", target) : defined;
   }
 
+  /** Whether the model, or one it extends, says `@extension("additionalProperties", false)`: no key is left unevaluated. */
+  private closedByExtension(t: Model): boolean {
+    for (let m: Model | undefined = t; m; m = m.baseModel) {
+      if ((getExtensions(this.program, m) as ReadonlyMap<string, unknown>).get("additionalProperties") === false) return true;
+    }
+    return false;
+  }
+
   /** The schema of a model's body: an object, a list or a map. */
   private object(t: Model): string {
     // `model X is Record<T>` (or `T[]`) has no properties of its own: the map (or list) is the schema.
@@ -601,8 +610,10 @@ export class SchemaWriter {
     const at = this.frames.length - 1;
     const props = ownAndInherited(t).filter((p) => isVisible(this.program, p, this.visibility)).map((p) => this.property(p, at));
     const body = props.length ? `{\n${props.join("\n")}\n}` : "{}";
-    // `...Record<never>` closes a model, and `...Record<T>` types what it does not list.
-    if (t.indexer && isNever(t.indexer.value)) return `z.strictObject(${body})`;
+    // `...Record<never>` closes a model, and `...Record<T>` types what it does not list. So does
+    // `@extension("additionalProperties", false)` on the model or on a model it extends: zod strips a key a plain object does not
+    // list and succeeds, where the contract says the response is wrong.
+    if ((t.indexer && isNever(t.indexer.value)) || this.closedByExtension(t)) return `z.strictObject(${body})`;
     if (t.indexer) return `z.object(${body}).catchall(${this.expr(t.indexer.value)})`;
     return `z.object(${body})`;
   }

@@ -13,6 +13,8 @@ const lines = (xs: string[]) => xs.filter((x) => x !== "").join("\n");
 const indent = (code: string, by: string) => code.split("\n").map((l) => (l ? by + l : l)).join("\n");
 
 const isEventsMedia = (a: Answer) => a.media === "text/event-stream";
+/** Whether the response of an operation has a body that is read, which is counted against the limit of the instance. */
+const readsBody = (o: Op) => o.answers.some((a) => a.type || a.blob || isEventsMedia(a)) || o.refusals.some((r) => r.type && r.media);
 
 /** The function of an operation: its name, or for a reserved word (`delete`, `new`) the name with `Op`, since a function cannot be called so (a method can). */
 const fnName = (o: Op) => (isReserved(o.method) ? `${o.method}Op` : o.method);
@@ -213,12 +215,14 @@ export function is${T}Refusal(error: unknown): error is RefusedError<${T}Refusal
 }`);
     }
     claim(`${m}Response`, `the operation ${o.operationId}`);
-    out.push(`async function ${m}Response(response: Response, limit: number): Promise<${T}Answer> {
+    out.push(`async function ${m}Response(response: Response${readsBody(o) ? ", limit: number" : ""}): Promise<${T}Answer> {
   switch (response.status) {
 ${cases.filter((c) => !c.startsWith("    RANGE ")).join("\n")}
     default:
 ${cases.filter((c) => c.startsWith("    RANGE ")).map((c) => c.replace(/^    RANGE (\d+) (\d+) \{/, "    if (response.status >= $1 && response.status <= $2) {").split("\n").map((line) => `  ${line}`).join("\n")).join("\n")}
-      throw new UnlistedError(response.status, await readText(response${bounded}));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }`);
     return out.join("\n\n") + "\n";
@@ -324,7 +328,7 @@ ${cases.filter((c) => c.startsWith("    RANGE ")).map((c) => c.replace(/^    RAN
     // A stream has no end to count: its events are bounded one by one.
     if (o.answers.some(isEventsMedia)) init.push("maxResponseSize: Number.POSITIVE_INFINITY");
     const url = queries.length ? `${path} + (query.length ? "?" + query.join("&") : "")` : path;
-    code.push(`const response = await send(api, ${url}, {\n${init.map((i) => `  ${i},`).join("\n")}\n});`, `return ${m}Response(response, limitOf(api, MAX_BODY_BYTES));`);
+    code.push(`const response = await send(api, ${url}, {\n${init.map((i) => `  ${i},`).join("\n")}\n});`, `return ${m}Response(response${readsBody(o) ? ", limitOf(api, MAX_BODY_BYTES)" : ""});`);
     const signature = hasRequest
       ? `${fnName(o)}(api: KyInstance, request: ${T}Request${requestRequired(o) ? "" : " = {}"}, options: CallOptions = {})`
       : `${fnName(o)}(api: KyInstance, options: CallOptions = {})`;

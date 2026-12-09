@@ -253,7 +253,7 @@ const pet = await client.getPet({ id: "p1" });          // the same as getPet(cl
   (`break`, or `.return()`), so one that is not going to be read is to be closed with `.return()`.
 - **What it throws**, all of them `ApiError`: `RequestError` (the request does not match the contract, or holds what HTTP cannot carry: a `.` path segment, a `;` in a cookie),
   `TransportError` (ky's `NetworkError`, `TimeoutError` or `ResponseSizeError`, as `cause`; a cancelled call throws the abort's own error), `RefusedError` (a status of 400 or more the contract lists, `refusal` holding its status and body only: the headers of a refusal, a `retry-after` say, are not read, and are not checked),
-  `DecodeError` (a listed status whose body or header is not what the contract says; it keeps the `status` and the `body`), `UnlistedError` (a status the contract does not list) and, from a stream, `StreamError`.
+  `DecodeError` (a listed status whose body or header is not what the contract says; it keeps the `status`, and its message names the field or the header that does not match: never the body or the value of a header, since a failed test prints the error, and `cause` is zod's error, which names paths and expected values only), `UnlistedError` (a status the contract does not list; it has the `status` and no body) and, from a stream, `StreamError`.
   ky never throws on a status and never retries one: the contract says which are answers.
 - **Options**: `createApi(baseUrl, { ky, maxResponseSize })` or `new XClient(baseUrl, { ky, maxResponseSize })` (`ky` is the instance to extend, with your hooks, headers, timeout and retry;
   `maxResponseSize` is `client-max-body-bytes`, 16 MiB by default; every body is counted as it is read, and each event of a stream by the same

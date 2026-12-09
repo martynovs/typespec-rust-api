@@ -1,7 +1,8 @@
 // The generated client of tests/typescript/wide against a stand-in server: the kinds of type, body and answer the pet store has none of.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { KyInstance } from "ky";
-import { DecodeError, RefusedError, RequestError, StreamError, TransportError, UnlistedError, WideClient, _1x, big, busy, byLevel, bytesMaybe, bytesUp, contact, count, createApi, critter, dated, deleteOp, everything, fileAny, form, formatted, gone, httpCheck, image, both, jsonstream, levelHeader, levelText, limited, many, maybe, moded, namedForm, newOp, paged, post, problem, seg, short, tagged, treeOfKids, treeOfNodes, twice, twig, unsigned, userOf, utf, word, pack, exportCsv, shape, boxed, createAccount, listAccounts, invoicePdf, logo, conflict, cursored, hook, nullable, ping, ring, said, saidFirst, strict, text, tree, ticks } from "./generated/wide/client.js";
+import { inspect } from "node:util";
+import { DecodeError, RefusedError, RequestError, StreamError, TransportError, UnlistedError, WideClient, _1x, big, busy, byLevel, bytesMaybe, bytesUp, contact, count, createApi, critter, dated, deleteOp, everything, fileAny, form, formatted, gone, httpCheck, image, both, jsonstream, levelHeader, levelText, limited, many, maybe, moded, namedForm, newOp, paged, post, problem, seg, short, tagged, treeOfKids, treeOfNodes, twice, twig, unsigned, userOf, utf, word, pack, exportCsv, shape, boxed, createAccount, listAccounts, invoicePdf, logo, conflict, cursored, hook, closedPage as closedPageOp, closedPet, nullable, ping, ring, said, saidFirst, strict, text, tree, ticks } from "./generated/wide/client.js";
 
 interface Seen { method: string; url: URL; headers: Headers; request: { formData(): Promise<any>; arrayBuffer(): Promise<ArrayBuffer> }; body: string }
 
@@ -586,4 +587,63 @@ test("a status listed as a range is any status of it, and is the status that was
   await expect(hook(client, { body: { name: "m" } })).rejects.toBeInstanceOf(UnlistedError);
   answer = () => Response.json({ nope: 1 }, { status: 400 });
   await expect(hook(client, { body: { name: "m" } })).rejects.toBeInstanceOf(DecodeError);
+});
+
+const closedPage = { items: [{ id: "1" }], child: { a: "x", b: "y" }, open: { id: "2" } };
+
+test("a model closed with an extension, or that extends one, rejects a key it does not list; an open one keeps its own", async () => {
+  answer = () => Response.json(closedPage);
+  expect(await closedPageOp(client)).toEqual(closedPage);
+  answer = () => Response.json({ ...closedPage, items: [{ id: "1", surprise: 1 }] });
+  await expect(closedPageOp(client)).rejects.toBeInstanceOf(DecodeError);
+  answer = () => Response.json({ ...closedPage, child: { a: "x", b: "y", surprise: 1 } });
+  await expect(closedPageOp(client)).rejects.toBeInstanceOf(DecodeError);
+  // (The other is open, as it was: the key is dropped, and the answer is read.)
+  answer = () => Response.json({ ...closedPage, open: { id: "2", extra: 1 } });
+  expect((await closedPageOp(client)).open).toEqual({ id: "2" });
+});
+
+test("closed models that are variants of a union are told apart by their keys, and stay closed", async () => {
+  answer = (request) => request.text().then((text) => new Response(text, { headers: { "content-type": "application/json" } }));
+  expect(await closedPet(client, { body: { name: "tom" } })).toEqual({ name: "tom" });
+  expect(await closedPet(client, { body: { name: "rex", bark: true } })).toEqual({ name: "rex", bark: true });
+  answer = () => Response.json({ name: "rex", bark: true, surprise: 1 });
+  await expect(closedPet(client, { body: { name: "tom" } })).rejects.toBeInstanceOf(DecodeError);
+});
+
+const MARKER = "SECRET-4f9c";
+const printed = (error: unknown): string[] => {
+  const e = error as Error;
+  return [inspect(e, { depth: 12, showHidden: false }), JSON.stringify({ ...e }), e.message, String(e), JSON.stringify(e, Object.getOwnPropertyNames(e)), inspect((e as { cause?: unknown }).cause, { depth: 12 })];
+};
+
+test("what an error prints names the status and the place, and carries nothing the response held", async () => {
+  // a status the contract does not list, with the marker in its body
+  answer = () => new Response(MARKER, { status: 418 });
+  let error = await ping(client).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(UnlistedError);
+  expect((error as UnlistedError).status).toBe(418);
+  for (const text of printed(error)) expect(text).not.toContain(MARKER);
+  // a body that is not JSON
+  answer = () => new Response(`${MARKER} not json`, { status: 200, headers: { "content-type": "application/json" } });
+  error = await ring(client).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(DecodeError);
+  for (const text of printed(error)) expect(text).not.toContain(MARKER);
+  // a body that is JSON and not what the contract says: the path is named, the value is not
+  answer = () => Response.json({ right: { left: MARKER } });
+  error = await ring(client).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(DecodeError);
+  expect((error as DecodeError).message).toContain("right");
+  for (const text of printed(error)) expect(text).not.toContain(MARKER);
+  // a header that is not what the contract says: its name is, its value is not
+  answer = () => Response.json({}, { headers: { "x-total": MARKER } });
+  error = await paged(client).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(DecodeError);
+  expect((error as DecodeError).message).toContain("x-total");
+  for (const text of printed(error)) expect(text).not.toContain(MARKER);
+  // a body that is text and not what the contract says
+  answer = () => new Response(`"${MARKER}"`, { headers: { "content-type": "text/plain" } });
+  error = await short(client).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(DecodeError);
+  for (const text of printed(error)) expect(text).not.toContain(MARKER);
 });

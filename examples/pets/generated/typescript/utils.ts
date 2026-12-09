@@ -17,14 +17,16 @@ export class TransportError extends ApiError {}
 /** The request could not be made from what was given: it does not match the contract, or holds what HTTP cannot carry. */
 export class RequestError extends ApiError {}
 
-/** The response has a status the contract lists, and a body or a header it does not describe. */
+/**
+ * The response has a status the contract lists, and a body or a header it does not describe. The message names the status
+ * and the place that does not match (a path, a header name); the response itself (a body, a header value, a token or a
+ * cookie in it) is never carried, since a failed test prints the error.
+ */
 export class DecodeError extends ApiError {
   readonly status: number;
-  readonly body: string;
-  constructor(message: string, status: number, body: string, options?: { cause?: unknown }) {
+  constructor(message: string, status: number, options?: { cause?: unknown }) {
     super(message, options);
     this.status = status;
-    this.body = body;
   }
 }
 
@@ -39,14 +41,12 @@ export class RefusedError<R extends { status: number } = { status: number }> ext
   }
 }
 
-/** The response has a status the contract does not list. */
+/** The response has a status the contract does not list. Its body is not carried, as with DecodeError. */
 export class UnlistedError extends ApiError {
   readonly status: number;
-  readonly body: string;
-  constructor(status: number, body: string) {
+  constructor(status: number) {
     super("the response " + status + " is not one the contract lists");
     this.status = status;
-    this.body = body;
   }
 }
 
@@ -223,11 +223,12 @@ export function decodeJson<T extends z.ZodType>(status: number, text: string, sc
   let value: unknown;
   try {
     value = JSON.parse(text);
-  } catch (error) {
-    throw new DecodeError("the response " + status + " does not match the contract: its body is not JSON", status, text, { cause: error });
+  } catch {
+    // The SyntaxError of JSON.parse quotes the start of the text, so it is not carried as the cause.
+    throw new DecodeError("the response " + status + " does not match the contract: its body is not JSON", status);
   }
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new DecodeError("the response " + status + " does not match the contract: " + z.prettifyError(parsed.error), status, text, { cause: parsed.error });
+  if (!parsed.success) throw new DecodeError("the response " + status + " does not match the contract: " + z.prettifyError(parsed.error), status, { cause: parsed.error });
   return parsed.data;
 }
 
@@ -250,14 +251,15 @@ export function readTextValue<T extends z.ZodType>(text: string, schema: T, json
 
 export function decodeText<T extends z.ZodType>(status: number, text: string, schema: T, jsonFirst: boolean): z.output<T> {
   const read = readTextValue(text, schema, jsonFirst);
-  if ("error" in read) throw new DecodeError("the response " + status + " does not match the contract: " + (read.error instanceof z.ZodError ? z.prettifyError(read.error) : "its body is not what the contract says"), status, text, { cause: read.error });
+  if ("error" in read) throw new DecodeError("the response " + status + " does not match the contract: " + (read.error instanceof z.ZodError ? z.prettifyError(read.error) : "its body is not what the contract says"), status, read.error instanceof z.ZodError ? { cause: read.error } : undefined);
   return read.value;
 }
 
 /** The value of a response header as the type the contract gives it: a number or a boolean is read as JSON, any other as the text it is. */
 export function readHeader<T extends z.ZodType>(response: Response, name: string, text: string, schema: T, jsonFirst: boolean): z.output<T> {
   const read = readTextValue(text, schema, jsonFirst);
-  if ("error" in read) throw new DecodeError("the response " + response.status + " does not match the contract: its " + name + " header is " + JSON.stringify(text) + (read.error instanceof z.ZodError ? ": " + z.prettifyError(read.error) : ""), response.status, "", { cause: read.error });
+  // The value of the header is not in the message: a cookie or a token would reach the log of a failed test.
+  if ("error" in read) throw new DecodeError("the response " + response.status + " does not match the contract: its " + name + " header" + (read.error instanceof z.ZodError ? ": " + z.prettifyError(read.error) : " is not what the contract says"), response.status, read.error instanceof z.ZodError ? { cause: read.error } : undefined);
   return read.value;
 }
 
@@ -270,14 +272,14 @@ export function optionalHeader<T extends z.ZodType>(response: Response, name: st
 /** A header the contract says the response has. */
 export function requiredHeader<T extends z.ZodType>(response: Response, name: string, schema: T, jsonFirst: boolean): z.output<T> {
   const text = response.headers.get(name);
-  if (text === null) throw new DecodeError("the response " + response.status + " does not match the contract: it has no " + name + " header", response.status, "");
+  if (text === null) throw new DecodeError("the response " + response.status + " does not match the contract: it has no " + name + " header", response.status);
   return readHeader(response, name, text, schema, jsonFirst);
 }
 
 /** A header that is a list: each of its values (fetch joins the lines of one name with a comma, which is where this cuts them). */
 export function listHeader<T extends z.ZodType>(response: Response, name: string, schema: T, jsonFirst: boolean, required: boolean): z.output<T>[] {
   const present = name.toLowerCase() === "set-cookie" ? response.headers.getSetCookie().length > 0 : response.headers.has(name);
-  if (required && !present) throw new DecodeError("the response " + response.status + " does not match the contract: it has no " + name + " header", response.status, "");
+  if (required && !present) throw new DecodeError("the response " + response.status + " does not match the contract: it has no " + name + " header", response.status);
   // (A header that is there with nothing in it is a list with nothing in it.)
   const texts = name.toLowerCase() === "set-cookie" ? response.headers.getSetCookie() : (response.headers.get(name) ?? "") === "" ? [] : response.headers.get(name)!.split(/\s*,\s*/).map((text) => text.trim());
   return texts.map((text) => readHeader(response, name, text, schema, jsonFirst));
@@ -469,8 +471,9 @@ export function eventJson<T extends z.ZodType>(event: string, data: string, sche
   let value: unknown;
   try {
     value = JSON.parse(data);
-  } catch (error) {
-    throw new StreamError("the data of the event " + event + " does not match the contract: it is not JSON", event, { cause: error });
+  } catch {
+    // The SyntaxError of JSON.parse quotes the start of the data, so it is not carried as the cause.
+    throw new StreamError("the data of the event " + event + " does not match the contract: it is not JSON", event);
   }
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new StreamError("the data of the event " + event + " does not match the contract: " + z.prettifyError(parsed.error), event, { cause: parsed.error });
@@ -479,6 +482,6 @@ export function eventJson<T extends z.ZodType>(event: string, data: string, sche
 
 export function eventText<T extends z.ZodType>(event: string, data: string, schema: T, jsonFirst: boolean): z.output<T> {
   const read = readTextValue(data, schema, jsonFirst);
-  if ("error" in read) throw new StreamError("the data of the event " + event + " does not match the contract", event, { cause: read.error });
+  if ("error" in read) throw new StreamError("the data of the event " + event + " does not match the contract", event, read.error instanceof z.ZodError ? { cause: read.error } : undefined);
   return read.value;
 }

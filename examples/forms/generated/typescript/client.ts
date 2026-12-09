@@ -2,7 +2,7 @@
 import type { KyInstance, Options as KyOptions } from "ky";
 import { z } from "zod";
 import * as s from "./schemas.js";
-import { RefusedError, UnlistedError, makeApi, limitOf, callInit, setHeader, withHeaders, send, readText, segment, validate, decodeJson, bodyMedia, bytesSchema, uploadFileSchema, filePart, textPart, multipart, type CallOptions, type ClientOptions, type MultipartPart } from "./utils.js";
+import { RefusedError, UnlistedError, makeApi, limitOf, callInit, setHeader, withHeaders, send, readText, segment, validate, discard, decodeJson, bodyMedia, bytesSchema, uploadFileSchema, filePart, textPart, multipart, type CallOptions, type ClientOptions, type MultipartPart } from "./utils.js";
 
 // What the client throws, and what a client and a call are given.
 export { ApiError, TransportError, RequestError, DecodeError, RefusedError, UnlistedError, StreamError } from "./utils.js";
@@ -64,7 +64,9 @@ async function submitFormResponse(response: Response, limit: number): Promise<Su
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -111,7 +113,9 @@ async function storeFileResponse(response: Response, limit: number): Promise<Sto
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -148,7 +152,9 @@ async function storeImageResponse(response: Response, limit: number): Promise<St
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 

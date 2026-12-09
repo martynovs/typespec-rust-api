@@ -64,7 +64,9 @@ async function listPetsResponse(response: Response, limit: number): Promise<List
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -122,7 +124,9 @@ async function createPetResponse(response: Response, limit: number): Promise<Cre
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -173,7 +177,9 @@ async function getPetResponse(response: Response, limit: number): Promise<GetPet
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -210,7 +216,9 @@ async function whoamiResponse(response: Response, limit: number): Promise<Whoami
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -267,7 +275,9 @@ async function touchPetResponse(response: Response, limit: number): Promise<Touc
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -325,7 +335,9 @@ async function deletePetResponse(response: Response, limit: number): Promise<Del
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 
@@ -376,7 +388,9 @@ async function petEventsResponse(response: Response, limit: number): Promise<Pet
     }
     default:
 
-      throw new UnlistedError(response.status, await readText(response, limit));
+      // (The body is read by no one, and carried by no error: it is let go.)
+      await discard(response);
+      throw new UnlistedError(response.status);
   }
 }
 

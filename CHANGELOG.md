@@ -1,5 +1,9 @@
 # Changes
 
+**0.6.3**
+- TypeScript client: a model closed with `@extension("additionalProperties", false)`, or that extends one, is `z.strictObject`: a key it does not list is a `DecodeError`, not dropped. It was an open `z.object`. A closed model stays closed as the variant of a union.
+- **Breaking:** the errors of the TypeScript client carry the status and the place, never the response. `DecodeError.body` and `UnlistedError.body` are gone (a failed test prints the error, and a body can hold a token); the message of a decode error names the field or the header and not its value, and `cause` is a zod error only (never the `SyntaxError` of `JSON.parse`, which quotes the start of the text). `RefusedError` still carries the body the contract lists for the refusal, typed.
+
 **0.6.2**
 - TypeScript client: a status the contract lists as a range (`@minValue(400) @maxValue(499) @statusCode status: int32`) is any status of it, typed `status: number`.
 

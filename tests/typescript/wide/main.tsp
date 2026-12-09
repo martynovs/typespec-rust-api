@@ -311,3 +311,17 @@ model Retry5 { @minValue(500) @maxValue(599) @statusCode status: int32 }
 model Moved3 { @minValue(300) @maxValue(399) @statusCode status: int32 }
 model Rejected4 { @minValue(400) @maxValue(499) @statusCode status: int32; @body body: Mouse }
 @route("/hook") @post op hook(@body body: Mouse): Accepted2 | Retry5 | Moved3 | Rejected4;
+
+/** Models closed with an extension: a key they do not list is wrong, and a model that extends a closed one is closed too. */
+@extension("additionalProperties", false) model ClosedItem { id: string }
+@extension("additionalProperties", false) model ClosedBase { a: string }
+model ClosedChild extends ClosedBase { b: string }
+model OpenItem { id: string }
+model ClosedPage { items: ClosedItem[]; child: ClosedChild; open: OpenItem }
+@route("/closed") @get op closedPage(): ClosedPage;
+
+/** Closed models that are the variants of a union: a value with a key one does not list is of the other. */
+@extension("additionalProperties", false) model ClosedCat { name: string }
+@extension("additionalProperties", false) model ClosedDog { name: string; bark: boolean }
+union ClosedPet { cat: ClosedCat, dog: ClosedDog }
+@route("/closed-pet") @post op closedPet(@body body: ClosedPet): ClosedPet;
