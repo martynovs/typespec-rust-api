@@ -97,7 +97,7 @@ export interface Op {
   answers: Answer[];
   /** Each status the contract lists as a refusal (400 and up), with its body. */
   /** `more` holds the other types of the JSON bodies a status is listed with (`application/problem+json` and `application/json`): the body is read as any of them. */
-  refusals: { status: number; end?: number; type?: Type; target?: Type; media: string; more?: { type: Type; target: Type }[] }[];
+  refusals: { status: number; end?: number; headerCount?: number; type?: Type; target?: Type; media: string; more?: { type: Type; target: Type }[] }[];
   events?: Events;
 }
 
@@ -265,6 +265,8 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
     for (const c of bodies) {
       const headerFields = new Set<string>();
       // The headers of a refusal are not given to the caller (a refusal is its status and its body), so they are not read, and not checked.
+      // (How many a refusal declares is known, for a writer that cannot say them; they are not read.)
+      const refusalHeaders = status >= 400 ? Object.keys((c.headers ?? {}) as object).length : 0;
       const headers: Header[] = Object.entries(status >= 400 ? {} : ((c.headers ?? {}) as Record<string, any>)).map(([name, h]) => {
         if (!encodeIsTheHeaders(program, h, true)) throw new Refusal(`${route} ${status}: @encode on the response header ${name} is not generated: the wire type would differ from the type of the schema`);
         const field = camel(h.name ?? name);
@@ -279,7 +281,7 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
         if (status >= 400) {
           const first = refusals.find((x) => x.status === status && x.end === end);
           if (first && first.media !== "") throw new Refusal(`${route}: the refusal ${status} has more than one body (${first.media}, none): the client reads a status as one`);
-          if (!first) refusals.push({ status, ...range, media: "" });
+          if (!first) refusals.push({ status, ...range, headerCount: refusalHeaders, media: "" });
         } else {
           const first = answers.find((a) => a.status === status && a.end === end);
           if (first && first.media !== "") throw new Refusal(`${route}: more than one shape for the status ${status} (a body, and none): the client reads a status as one`);
@@ -331,7 +333,7 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
         if (loose) problems.push(`${route} ${status}: the response carries an untyped value (${loose})`);
       }
       if (status >= 400) {
-        const own = { status, ...range, type: media === "text/event-stream" ? undefined : type, target: (c.body.property as Type | undefined) ?? type, media: media === "text/event-stream" ? "" : media };
+        const own = { status, ...range, headerCount: refusalHeaders, type: media === "text/event-stream" ? undefined : type, target: (c.body.property as Type | undefined) ?? type, media: media === "text/event-stream" ? "" : media };
         const first = refusals.find((x) => x.status === status && x.end === end);
         // The client reads a status as one body. Bodies that are all JSON (`application/problem+json` and `application/json`) are read as any of their types; a body of another kind is not.
         if (first && !(first.media === own.media && (first.type === own.type || sameType(first.type, own.type)))) {

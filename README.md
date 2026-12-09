@@ -294,6 +294,31 @@ counted in characters, against `client-max-body-bytes`. A union of models is rea
 the keys that variant does not list. A model with `@discriminator` is its own properties only, as in the Rust types: a response typed as the base loses what a subtype has more.
 `@format("uuid")` is `z.guid()`: any 8-4-4-4-12 hex text, not only RFC 9562's versions.
 
+## The C# output
+
+`cs-output-dir` writes C# for ASP.NET Core with [FastEndpoints](https://fast-endpoints.com): the types of the operations, and for each operation the request, the results it may answer with, and the endpoint base class that owns the route and the statuses. The application's endpoint inherits the base class and gives what the contract does not say (who may call it, the handler), so a change of the contract that the endpoint does not follow does not build.
+
+```sh
+tsp compile . --option "@martynovs/typespec-rust-api.cs-output-dir=src/Generated" --option "@martynovs/typespec-rust-api.cs-namespace-prefix=MyApp.Contracts"
+```
+
+One file for each type, `<namespace>/<Name>.cs`; a type that several contracts share (a namespace outside the `@service` one) keeps its own namespace and is written, the same, by each contract that uses it.
+
+| Contract | C# |
+|---|---|
+| a model | `public sealed partial class`: `required` `init` members with `[JsonPropertyName]`; a model closed with `@extension("additionalProperties", false)` (or `...Record<never>`) is `[JsonUnmappedMemberHandling(Disallow)]`; `@minLength`, `@maxLength`, `@pattern`, `@minValue`, `@maxValue`, `@minItems`, `@maxItems` are the attributes of `System.ComponentModel.DataAnnotations` that ASP.NET Core writes into its document |
+| `T \| null`, `name?: T` | `T?`; a required one that may be null is written as `null`, an optional one with no value is left out; the schema transformer takes the null a document would write away from an optional one the contract does not let be null |
+| an enum, a union of string literals | an `enum` with `[JsonStringEnumMemberName]` and a converter that refuses a number and a value it does not list |
+| `T[]`, `Record<T>` | `IReadOnlyList<T>`, `IReadOnlyDictionary<string, T>` |
+| an operation | `<Op>Request` (what FastEndpoints binds: `[RouteParam]`, `[QueryParam]`, `[FromHeader]`, `[FromBody]`), `<Op>Result` (one variant for each status, `StatusCode`, `ToHttpResult()`), `<Op>EndpointBase` (the route, the OpenAPI description of its parameters, body, statuses and `x-*` extensions, `ConfigureAccess()`, `AnswerAsync()`, `SendAnswerAsync()`) |
+| a service | `<Service>OpenApi.Configure(options)`: the schema transformer, to register with the application's `OpenApiOptions` |
+
+`cs-namespace-prefix` (dot-separated C# names, none a keyword) is put before the namespace of a contract's own types. `cs-docs: false` leaves the descriptions of the contract out of the documentation comments.
+
+The limits of the contract (`@maxLength`, `@minValue`, `@pattern`, ...) are written as DataAnnotations attributes and as the schemas of the document. FastEndpoints validates with FluentValidation and does not enforce DataAnnotations, so the application checks them itself where it wants them checked.
+
+Not generated yet, each refused with a diagnostic: unions of models (`@discriminated` included), `@visibility`, a model that types the keys it does not list (`...Record<T>`), numeric enums, durations, cookies, response headers, ranges of statuses, binary and text bodies, files and forms, streams of events.
+
 ## irpc
 
 `irpc: true` (with `client`) also writes `irpc.rs`: each service as an [irpc](https://docs.rs/irpc) protocol, for the client and the server of it.
@@ -456,7 +481,7 @@ shape under different parameter names (`/pets/{id}` and `/pets/{petId}`) on rout
 | `document` | `derived` | `derived`: the document is what utoipa's derives write. `typespec`: schemas written by hand to follow `@typespec/openapi3` more closely (enums as `oneOf` per member when `enum-strategy: annotated`, `format: uint8`, ...). `none`: no document: no `ApiDoc`, no `document()`, no `ToSchema`, no `#[utoipa::path]`, and the generated code does not use utoipa, so it is not a dependency. |
 | `enum-strategy` | `default` | With `document: typespec`, how an enum is written, as `@typespec/openapi3`'s option of the name: `default`, one `enum` of its values; `annotated`, a `oneOf` of `const` members with their `@summary` as `title` and their doc as `description` (OpenAPI 3.1). utoipa holds no `const`, so an annotated enum is put into the finished document as it is, and the schema of the type itself stays a plain `enum`. |
 | `rust-output-dir` | none | Where the Rust files go: setting it writes them. At least one of this and `ts-output-dir` is needed (`emitter-output-dir` is not used). Without it the options that are only for the Rust files (all but `ts-output-dir`, `client-max-body-bytes` and `untyped-responses`) are refused. |
-| `skip-unsupported-operations` | `false` | With `ts-output-dir`: an operation the TypeScript writers cannot carry is left out of the client, with a warning that names it and says why, instead of failing the emit (so one export or webhook does not block the rest of a contract). |
+| `skip-unsupported-operations` | `false` | With `ts-output-dir` (it does not apply to the C# files, which refuse the contract): an operation the TypeScript writers cannot carry is left out of the client, with a warning that names it and says why, instead of failing the emit (so one export or webhook does not block the rest of a contract). |
 | `ts-utils-dir` | beside `client.ts` | Where `utils.ts` (the errors and helpers every client imports: the same file for every contract) goes, so that contracts written to directories of their own share one: each `client.ts` imports it by a relative path (`../shared/utils.js`), and only this directory has the file. Needs `ts-output-dir`; use the same directory, and one version of the emitter, for every contract. |
 | `ts-output-dir` | none | Where `schemas.ts`, `client.ts` and `utils.ts` go: setting it writes them (see [The TypeScript client](#the-typescript-client)). `client-max-body-bytes` and `untyped-responses` apply to it too. |
 | `server` | `true` | `false` leaves out `axum.rs`: see [Choosing what is written](#choosing-what-is-written). |

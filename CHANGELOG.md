@@ -1,5 +1,8 @@
 # Changes
 
+**0.7.0**
+- New options `cs-output-dir`, `cs-namespace-prefix` and `cs-docs`: C# for ASP.NET Core and FastEndpoints. The types of the operations (closed models, enums of text, nullable and optional members, problem bodies) and, for each operation, its request, its results, and an endpoint base class that owns the route, the statuses and the OpenAPI description of the parameters, the body and the `x-*` extensions. See [The C# output](README.md#the-c-output). Unions of models, `@visibility`, response headers and some bodies are refused for now.
+
 **0.6.4**
 - New option `ts-utils-dir`: where `utils.ts` goes when contracts written to directories of their own share it. It is written there only, and each `client.ts` imports it by a relative path, so a project of many contracts has one copy of the errors and helpers and not one for each.
 

@@ -16,6 +16,14 @@ export interface Config {
   rust: boolean;
   /** Whether `schemas.ts` (zod) and `client.ts` (ky) are written. */
   typescript: boolean;
+  /** Whether the C# files are written: the types of the operations and an endpoint skeleton for each. */
+  csharp: boolean;
+  /** Where the C# files go, as written. */
+  csOutputDir?: string;
+  /** The namespace a contract's own C# types are put behind (`Acme.Api` makes `Pets` `Acme.Api.Pets`). */
+  csNamespacePrefix?: string;
+  /** Whether the contract's descriptions are written as documentation comments. */
+  csDocs: boolean;
   /** Where the Rust files go, as written (undefined: there are none). */
   rustOutputDir?: string;
   /** Where the TypeScript files go, as written. */

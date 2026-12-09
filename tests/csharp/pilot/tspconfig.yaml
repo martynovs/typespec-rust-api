@@ -1,0 +1,7 @@
+emit:
+  - "../../.."
+output-dir: "{project-root}/../generated/pilot"
+options:
+  "@martynovs/typespec-rust-api":
+    cs-output-dir: "{output-dir}"
+    cs-namespace-prefix: "Example.Api.Contracts"

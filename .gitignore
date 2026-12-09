@@ -9,3 +9,6 @@ examples/*/target
 .probes-*
 tmp
 tests/typescript/generated
+tests/csharp/generated
+tests/csharp/compile/bin
+tests/csharp/compile/obj

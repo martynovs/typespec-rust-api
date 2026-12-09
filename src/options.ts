@@ -2,6 +2,7 @@
 import type { JSONSchemaType } from "@typespec/compiler";
 import type { Config, ExtensionExpr, TypeMapEntry } from "./config.js";
 import { inlineSchema } from "./schema.js";
+import { isCSharpKeyword } from "./csharp/names.js";
 import { isKeyword } from "./rust.js";
 
 export interface EmitterOptions {
@@ -20,6 +21,15 @@ export interface EmitterOptions {
    * share one, and each `client.ts` imports it from there. Needs `ts-output-dir`; the same directory for every contract, written by one version of the emitter.
    */
   "ts-utils-dir"?: string;
+  /**
+   * Where the C# files go: setting it writes the types of the operations (one file for each, `<namespace>/<Name>.cs`) and, for each operation, its request, the results
+   * it may answer with and the endpoint base class of FastEndpoints. A relative path is from the project root; `{project-root}` and `{output-dir}` are filled in.
+   */
+  "cs-output-dir"?: string;
+  /** With `cs-output-dir`: the namespace a contract's own types go behind. The namespaces of types several contracts share (outside the `@service` namespace) keep their own name. */
+  "cs-namespace-prefix"?: string;
+  /** With `cs-output-dir`: whether the descriptions of the contract are written as documentation comments. Default `true`. */
+  "cs-docs"?: boolean;
   /** Rust path of the module that holds `types.rs`. Default `crate::types`. */
   "types-path"?: string;
   /** Rust path of the type handlers refuse with (`IntoResponse`, `From<StatusCode>`). Default: one `axum.rs` defines. */
@@ -109,6 +119,9 @@ export const options: JSONSchemaType<EmitterOptions> = {
     "rust-output-dir": { type: "string", nullable: true, description: "Where the Rust files go; setting it writes them. emitter-output-dir is not used: set this and/or ts-output-dir." },
     "ts-utils-dir": { type: "string", nullable: true, description: "Where utils.ts goes when it is shared by contracts written to directories of their own; each client.ts imports it from there." },
     "ts-output-dir": { type: "string", nullable: true, description: "Where schemas.ts (zod), client.ts (ky) and utils.ts go; setting it writes them." },
+    "cs-output-dir": { type: "string", nullable: true, description: "Where the C# files go; setting it writes them." },
+    "cs-namespace-prefix": { type: "string", nullable: true, description: "With cs-output-dir: the namespace a contract's own types go behind." },
+    "cs-docs": { type: "boolean", nullable: true, description: "With cs-output-dir: whether the descriptions of the contract are written as documentation comments.", default: true },
     "types-path": { type: "string", nullable: true, description: "Rust path of the module that holds `types.rs`.", default: "crate::types" },
     "refusal-type": { type: "string", nullable: true, description: "Rust path of the type handlers refuse with." },
     "reject-with": { type: "string", nullable: true, description: "Rust path of the function that makes the refusal of a request that cannot be read." },
@@ -190,16 +203,22 @@ function readTypeMap(raw: EmitterOptions["type-map"]): { map: Map<string, TypeMa
 /** The settings the writers read, from what the user wrote in `tspconfig.yaml`, or the message of the first thing that cannot be. */
 export function resolveConfig(o: EmitterOptions, generator: string): { config: Config } | { error: string } {
   if (o["ts-utils-dir"] !== undefined && o["ts-output-dir"] === undefined) return { error: "ts-utils-dir is where the TypeScript files share utils.ts: it needs ts-output-dir" };
-  for (const dir of ["rust-output-dir", "ts-output-dir", "ts-utils-dir"] as const) {
+  for (const dir of ["rust-output-dir", "ts-output-dir", "ts-utils-dir", "cs-output-dir"] as const) {
     if (o[dir] !== undefined && !o[dir]!.trim()) return { error: `${dir} is empty: give the directory the files go to` };
   }
   // A directory asked for is a language asked for: `emitter-output-dir` is not used.
   const typescript = o["ts-output-dir"] !== undefined;
   const rust = o["rust-output-dir"] !== undefined;
-  if (!rust && !typescript) return { error: "nothing is written: set rust-output-dir (the Rust files) and/or ts-output-dir (schemas.ts, client.ts and utils.ts); emitter-output-dir is not used" };
+  const csharp = o["cs-output-dir"] !== undefined;
+  if (!rust && !typescript && !csharp) return { error: "nothing is written: set rust-output-dir (the Rust files), ts-output-dir (schemas.ts, client.ts and utils.ts) and/or cs-output-dir (the C# files); emitter-output-dir is not used" };
+  if (!csharp && (o["cs-namespace-prefix"] !== undefined || o["cs-docs"] !== undefined)) return { error: "cs-namespace-prefix and cs-docs are for the C# files: set cs-output-dir to write them" };
+  // The prefix is C# written before the namespaces of the contract: dot-separated names that C# takes (a keyword is not one).
+  const prefix = o["cs-namespace-prefix"];
+  if (prefix !== undefined && !(/^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}_][\p{L}\p{N}_]*)*$/u.test(prefix) && prefix.split(".").every((part) => !isCSharpKeyword(part))))
+    return { error: `cs-namespace-prefix ${JSON.stringify(prefix)} is not a C# namespace: names of letters, digits and _, separated by dots, none of them a keyword (\`Acme.Api\`)` };
   if (!rust) {
     // What is left of the options is what the Rust files are for.
-    const rustOnly = (Object.keys(o) as (keyof EmitterOptions)[]).filter((name) => name !== "ts-output-dir" && name !== "ts-utils-dir" && name !== "client-max-body-bytes" && name !== "untyped-responses" && name !== "skip-unsupported-operations" && o[name] !== undefined);
+    const rustOnly = (Object.keys(o) as (keyof EmitterOptions)[]).filter((name) => name !== "ts-output-dir" && name !== "ts-utils-dir" && name !== "cs-output-dir" && name !== "cs-namespace-prefix" && name !== "cs-docs" && name !== "client-max-body-bytes" && name !== "untyped-responses" && name !== "skip-unsupported-operations" && o[name] !== undefined);
     if (rustOnly.length) return { error: `no rust-output-dir leaves the Rust files out, which ${rustOnly.join(", ")} ${rustOnly.length > 1 ? "are" : "is"} for: set rust-output-dir to write them too` };
   }
   const typesPath = o["types-path"] ?? "crate::types";
@@ -232,6 +251,10 @@ export function resolveConfig(o: EmitterOptions, generator: string): { config: C
       deriveEq: o["derive-eq"] ?? false,
       rust,
       typescript,
+      csharp,
+      csOutputDir: o["cs-output-dir"],
+      csNamespacePrefix: o["cs-namespace-prefix"],
+      csDocs: o["cs-docs"] ?? true,
       rustOutputDir: o["rust-output-dir"],
       tsOutputDir: o["ts-output-dir"],
       tsUtilsDir: o["ts-utils-dir"],

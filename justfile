@@ -73,3 +73,7 @@ check: generate
 # The real WebAuthn types (webauthn-rs-proto) as the bodies and answers of a generated server, with a derived and a typespec document.
 webauthn: build
     tests/webauthn/run.sh
+
+# The C# output: written for the pilot contract, compared with the committed copy, built under warnings-as-errors against FastEndpoints, and refused what it cannot carry (needs dotnet).
+csharp: build
+    tests/csharp/run.sh
