@@ -63,6 +63,7 @@ async function submitFormResponse(response: Response, limit: number): Promise<Su
       throw new RefusedError("submit_form", { status: 400, body: decodeJson(400, text, submitFormRefusal400) });
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -109,6 +110,7 @@ async function storeFileResponse(response: Response, limit: number): Promise<Sto
       return decodeJson(200, text, s.Stored);
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -145,6 +147,7 @@ async function storeImageResponse(response: Response, limit: number): Promise<St
       return decodeJson(200, text, s.Stored);
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }

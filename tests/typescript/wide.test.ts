@@ -1,7 +1,7 @@
 // The generated client of tests/typescript/wide against a stand-in server: the kinds of type, body and answer the pet store has none of.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { KyInstance } from "ky";
-import { DecodeError, RefusedError, RequestError, StreamError, TransportError, WideClient, _1x, big, busy, byLevel, bytesMaybe, bytesUp, contact, count, createApi, critter, dated, deleteOp, everything, fileAny, form, formatted, gone, httpCheck, image, both, jsonstream, levelHeader, levelText, limited, many, maybe, moded, namedForm, newOp, paged, post, problem, seg, short, tagged, treeOfKids, treeOfNodes, twice, twig, unsigned, userOf, utf, word, pack, exportCsv, shape, boxed, createAccount, listAccounts, invoicePdf, logo, conflict, cursored, nullable, ping, ring, said, saidFirst, strict, text, tree, ticks } from "./generated/wide/client.js";
+import { DecodeError, RefusedError, RequestError, StreamError, TransportError, UnlistedError, WideClient, _1x, big, busy, byLevel, bytesMaybe, bytesUp, contact, count, createApi, critter, dated, deleteOp, everything, fileAny, form, formatted, gone, httpCheck, image, both, jsonstream, levelHeader, levelText, limited, many, maybe, moded, namedForm, newOp, paged, post, problem, seg, short, tagged, treeOfKids, treeOfNodes, twice, twig, unsigned, userOf, utf, word, pack, exportCsv, shape, boxed, createAccount, listAccounts, invoicePdf, logo, conflict, cursored, hook, nullable, ping, ring, said, saidFirst, strict, text, tree, ticks } from "./generated/wide/client.js";
 
 interface Seen { method: string; url: URL; headers: Headers; request: { formData(): Promise<any>; arrayBuffer(): Promise<ArrayBuffer> }; body: string }
 
@@ -564,4 +564,26 @@ test("a model of no properties that states a JSON Schema with extensions is that
   // the constant
   answer = () => Response.json({ next: "a", items: [] }, { headers: { "cache-control": "max-age=1" } });
   await expect(cursored(client)).rejects.toBeInstanceOf(DecodeError);
+});
+
+test("a status listed as a range is any status of it, and is the status that was read", async () => {
+  answer = () => new Response(null, { status: 202 });
+  expect(await hook(client, { body: { name: "m" } })).toEqual({ status: 202 });
+  // (A range from 400 up is a refusal, with the status that was read.)
+  for (const status of [500, 503, 599]) {
+    answer = () => new Response(null, { status });
+    const error = await hook(client, { body: { name: "m" } }).catch((e) => e);
+    expect(error).toBeInstanceOf(RefusedError);
+    expect(error.refusal).toEqual({ status });
+  }
+  answer = () => new Response(null, { status: 307, headers: { location: "/elsewhere" } });
+  expect(await hook(client, { body: { name: "m" } })).toEqual({ status: 307 });
+  answer = () => Response.json({ name: "no" }, { status: 422 });
+  const refused = await hook(client, { body: { name: "m" } }).catch((e) => e);
+  expect(refused).toBeInstanceOf(RefusedError);
+  expect(refused.refusal).toEqual({ status: 422, body: { name: "no" } });
+  answer = () => new Response(null, { status: 204 });
+  await expect(hook(client, { body: { name: "m" } })).rejects.toBeInstanceOf(UnlistedError);
+  answer = () => Response.json({ nope: 1 }, { status: 400 });
+  await expect(hook(client, { body: { name: "m" } })).rejects.toBeInstanceOf(DecodeError);
 });

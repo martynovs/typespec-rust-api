@@ -1,5 +1,8 @@
 # Changes
 
+**0.6.2**
+- TypeScript client: a status the contract lists as a range (`@minValue(400) @maxValue(499) @statusCode status: int32`) is any status of it, typed `status: number`.
+
 **0.6.1**
 - TypeScript client: a `text/*` response (`text/csv`) is a `string`; a response that is bytes (`bytes`, a `File`, a string with `@format("binary")`; an image, a PDF) is a `Blob`, whichever of the listed media types the server answers with; a status listed with two JSON bodies (`application/problem+json` and `application/json`) is read as either; `@discriminated` unions are `z.discriminatedUnion` (with `envelope: "none"` the variant is the model, the tag added when it does not declare it); `@visibility` is carried: a model that holds a property that is not visible to every visibility has a schema for each (`Pet` for responses, `PetCreate`, `PetUpdate`, `PetCreateOrUpdate` for requests).
 - TypeScript client: a model with no properties whose `@extension`s state a JSON Schema (`type`, `const`, `minLength`, `items` as a `$ref`, ...) is that schema, as the document inlines it. It was an object that holds nothing, which a string does not match.

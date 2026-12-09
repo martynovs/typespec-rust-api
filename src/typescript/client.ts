@@ -139,6 +139,11 @@ ${cases.join("\n")}
     // --- the answers ---------------------------------------------------------------------------------------------
     const answerTypes: string[] = [];
     const cases: string[] = [];
+    // A status is a `case`; a range of them (400 to 499) is a check of the bounds, which the `default` makes after the cases: the status it holds is only known when it is read.
+    const exact = (x: { end?: number }) => x.end === undefined;
+    const statusType = (x: { status: number; end?: number }) => (exact(x) ? `${x.status}` : "number");
+    const statusExpr = (x: { status: number; end?: number }) => (exact(x) ? `${x.status}` : "response.status");
+    const label = (x: { status: number; end?: number }) => (exact(x) ? `    case ${x.status}: {` : `    RANGE ${x.status} ${x.end} {`);
     const single = o.answers.length === 1 && !o.answers[0].headers.length;
     for (const a of o.answers) {
       let bodyTs: string | undefined;
@@ -156,9 +161,9 @@ ${cases.join("\n")}
         bodyTs = ts;
         read = [`const text = await readText(response${bounded});`];
         if (isText(a.media)) {
-          value = `decodeText(${a.status}, text, ${schema}, ${!textIsString(a.type)})`;
+          value = `decodeText(${statusExpr(a)}, text, ${schema}, ${!textIsString(a.type)})`;
         } else {
-          value = `decodeJson(${a.status}, text, ${schema})`;
+          value = `decodeJson(${statusExpr(a)}, text, ${schema})`;
         }
       } else {
         read = ["await discard(response);"];
@@ -167,11 +172,11 @@ ${cases.join("\n")}
       const headerValues = headers.map(({ h, value }) => `${key(h.field)}: ${value}`);
       if (single) {
         answerTypes.push(bodyTs ?? "void");
-        cases.push(`    case ${a.status}: {\n${lines([...read.map((r) => `      ${r}`), value ? `      return ${value};` : "      return;"])}\n    }`);
+        cases.push(`${label(a)}\n${lines([...read.map((r) => `      ${r}`), value ? `      return ${value};` : "      return;"])}\n    }`);
       } else {
-        answerTypes.push(`{ status: ${a.status}${bodyTs ? `; body: ${bodyTs}` : ""}${a.headers.length ? `; headers: { ${headers.map(({ h, type }) => `${key(h.field)}${h.optional && !h.repeated ? "?" : ""}: ${type}`).join("; ")} }` : ""} }`);
-        const parts = [`status: ${a.status}`, ...(value ? [`body: ${value}`] : []), ...(a.headers.length ? [`headers: { ${headerValues.join(", ")} }`] : [])];
-        cases.push(`    case ${a.status}: {\n${lines([...read.map((r) => `      ${r}`), `      return { ${parts.join(", ")} };`])}\n    }`);
+        answerTypes.push(`{ status: ${statusType(a)}${bodyTs ? `; body: ${bodyTs}` : ""}${a.headers.length ? `; headers: { ${headers.map(({ h, type }) => `${key(h.field)}${h.optional && !h.repeated ? "?" : ""}: ${type}`).join("; ")} }` : ""} }`);
+        const parts = [`status: ${statusExpr(a)}`, ...(value ? [`body: ${value}`] : []), ...(a.headers.length ? [`headers: { ${headerValues.join(", ")} }`] : [])];
+        cases.push(`${label(a)}\n${lines([...read.map((r) => `      ${r}`), `      return { ${parts.join(", ")} };`])}\n    }`);
       }
     }
     // --- the refusals --------------------------------------------------------------------------------------------
@@ -182,17 +187,17 @@ ${cases.join("\n")}
         const bodies = [{ type: r.type, target: r.target ?? r.type }, ...(r.more ?? [])].map((b, i) => schemaOf(b.type, `${m}Refusal${r.status}${i ? `Or${i + 1}` : ""}`, consts, b.target));
         const schema = bodies.length > 1 ? `z.union([${bodies.map((b) => b.schema).join(", ")}])` : bodies[0]!.schema;
         const ts = bodies.map((b) => b.ts).join(" | ");
-        refusalTypes.push(`{ status: ${r.status}; body: ${ts} }`);
+        refusalTypes.push(`{ status: ${statusType(r)}; body: ${ts} }`);
         let decode: string;
         if (isText(r.media)) {
-          decode = `decodeText(${r.status}, text, ${schema}, ${!textIsString(r.type)})`;
+          decode = `decodeText(${statusExpr(r)}, text, ${schema}, ${!textIsString(r.type)})`;
         } else {
-          decode = `decodeJson(${r.status}, text, ${schema})`;
+          decode = `decodeJson(${statusExpr(r)}, text, ${schema})`;
         }
-        cases.push(`    case ${r.status}: {\n      const text = await readText(response${bounded});\n      throw new RefusedError(${q(o.operationId)}, { status: ${r.status}, body: ${decode} });\n    }`);
+        cases.push(`${label(r)}\n      const text = await readText(response${bounded});\n      throw new RefusedError(${q(o.operationId)}, { status: ${statusExpr(r)}, body: ${decode} });\n    }`);
       } else {
-        refusalTypes.push(`{ status: ${r.status} }`);
-        cases.push(`    case ${r.status}:\n      await discard(response);\n      throw new RefusedError(${q(o.operationId)}, { status: ${r.status} });`);
+        refusalTypes.push(`{ status: ${statusType(r)} }`);
+        cases.push(`${label(r)}\n      await discard(response);\n      throw new RefusedError(${q(o.operationId)}, { status: ${statusExpr(r)} });\n    }`);
       }
     }
     if (consts.length) out.unshift(lines(consts));
@@ -210,8 +215,9 @@ export function is${T}Refusal(error: unknown): error is RefusedError<${T}Refusal
     claim(`${m}Response`, `the operation ${o.operationId}`);
     out.push(`async function ${m}Response(response: Response, limit: number): Promise<${T}Answer> {
   switch (response.status) {
-${cases.join("\n")}
+${cases.filter((c) => !c.startsWith("    RANGE ")).join("\n")}
     default:
+${cases.filter((c) => c.startsWith("    RANGE ")).map((c) => c.replace(/^    RANGE (\d+) (\d+) \{/, "    if (response.status >= $1 && response.status <= $2) {").split("\n").map((line) => `  ${line}`).join("\n")).join("\n")}
       throw new UnlistedError(response.status, await readText(response${bounded}));
   }
 }`);

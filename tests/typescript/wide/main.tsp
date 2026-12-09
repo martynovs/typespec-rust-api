@@ -304,3 +304,10 @@ enum Flag { on, off }
 model FlagList<_ = never> {}
 model Cursored { next: Cursor | null; items: string[] }
 @route("/cursored") @get op cursored(@query(#{ explode: true }) flags?: FlagList): { @header("cache-control") cc: NoStoreValue; @body body: Cursored };
+
+/** Statuses by range: a whole class of them, as a receiver of webhooks answers. */
+model Accepted2 { @statusCode _: 202 }
+model Retry5 { @minValue(500) @maxValue(599) @statusCode status: int32 }
+model Moved3 { @minValue(300) @maxValue(399) @statusCode status: int32 }
+model Rejected4 { @minValue(400) @maxValue(499) @statusCode status: int32; @body body: Mouse }
+@route("/hook") @post op hook(@body body: Mouse): Accepted2 | Retry5 | Moved3 | Rejected4;

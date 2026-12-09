@@ -63,6 +63,7 @@ async function listPetsResponse(response: Response, limit: number): Promise<List
       return decodeJson(200, text, s.PetPage);
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -120,6 +121,7 @@ async function createPetResponse(response: Response, limit: number): Promise<Cre
       throw new RefusedError("create_pet", { status: 422, body: decodeJson(422, text, s.Failure) });
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -170,6 +172,7 @@ async function getPetResponse(response: Response, limit: number): Promise<GetPet
       throw new RefusedError("get_pet", { status: 404, body: decodeJson(404, text, s.Failure) });
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -206,6 +209,7 @@ async function whoamiResponse(response: Response, limit: number): Promise<Whoami
       return decodeJson(200, text, s.Me);
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -262,6 +266,7 @@ async function touchPetResponse(response: Response, limit: number): Promise<Touc
       throw new RefusedError("touch_pet", { status: 404, body: decodeJson(404, text, s.Failure) });
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -319,6 +324,7 @@ async function deletePetResponse(response: Response, limit: number): Promise<Del
       throw new RefusedError("delete_pet", { status: 404, body: decodeJson(404, text, s.Failure) });
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }
@@ -369,6 +375,7 @@ async function petEventsResponse(response: Response, limit: number): Promise<Pet
       throw new RefusedError("pet_events", { status: 404, body: decodeJson(404, text, s.Failure) });
     }
     default:
+
       throw new UnlistedError(response.status, await readText(response, limit));
   }
 }

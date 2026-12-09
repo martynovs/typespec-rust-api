@@ -59,7 +59,7 @@ model Pet { name: string }
 model Odd { @encode("unixTimestamp", int32) at: utcDateTime }
 @route("/pet") @get op getPet(): Pet;
 @route("/odd") @get op getOdd(): Odd;
-@route("/hook") @post op hook(): { @minValue(400) @maxValue(499) @statusCode status: int32 };
+@route("/hook") @post op hook(): { @header("content-type") ct: "application/xml"; @body body: string };
 TSP
 find "$work/mixed/ts" -type f -delete 2>/dev/null || true
 if bun x tsp compile "$work/mixed" --emit "$root" --output-dir "$work/mixed/out" --option "@martynovs/typespec-rust-api.ts-output-dir=$work/mixed/ts" >"$work/mixed.log" 2>&1; then

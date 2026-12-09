@@ -1,6 +1,6 @@
 {
   "name": "@martynovs/typespec-rust-api",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "A TypeSpec emitter that writes the Rust of an API from its contract (serde wire types, an axum server, an HTTP client, an irpc protocol, the OpenAPI document) and a TypeScript client (zod schemas, a ky client).",
   "keywords": [
     "typespec",
