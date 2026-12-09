@@ -1,7 +1,7 @@
 // The generated client of tests/typescript/wide against a stand-in server: the kinds of type, body and answer the pet store has none of.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { KyInstance } from "ky";
-import { DecodeError, RefusedError, RequestError, StreamError, WideClient, _1x, big, busy, byLevel, bytesMaybe, bytesUp, contact, count, createApi, critter, dated, deleteOp, everything, fileAny, form, formatted, gone, httpCheck, image, both, jsonstream, levelHeader, levelText, limited, many, maybe, moded, namedForm, newOp, paged, post, problem, seg, short, tagged, treeOfKids, treeOfNodes, twice, twig, unsigned, userOf, utf, word, pack, nullable, ping, ring, said, saidFirst, strict, text, tree, ticks } from "./generated/wide/client.js";
+import { DecodeError, RefusedError, RequestError, StreamError, TransportError, WideClient, _1x, big, busy, byLevel, bytesMaybe, bytesUp, contact, count, createApi, critter, dated, deleteOp, everything, fileAny, form, formatted, gone, httpCheck, image, both, jsonstream, levelHeader, levelText, limited, many, maybe, moded, namedForm, newOp, paged, post, problem, seg, short, tagged, treeOfKids, treeOfNodes, twice, twig, unsigned, userOf, utf, word, pack, exportCsv, shape, boxed, createAccount, listAccounts, invoicePdf, logo, conflict, cursored, nullable, ping, ring, said, saidFirst, strict, text, tree, ticks } from "./generated/wide/client.js";
 
 interface Seen { method: string; url: URL; headers: Headers; request: { formData(): Promise<any>; arrayBuffer(): Promise<ArrayBuffer> }; body: string }
 
@@ -473,4 +473,95 @@ test("a form part that is a list and may be left out may be left out", async () 
   const text = last().body;
   expect(text).not.toContain("name=\"extras\"");
   expect(text).toContain("name=\"file\"");
+});
+
+test("a CSV response is the text it is", async () => {
+  answer = () => new Response("a,b\n1,2\n", { headers: { "content-type": "text/csv" } });
+  expect(await exportCsv(client)).toBe("a,b\n1,2\n");
+  expect(last().headers.get("accept")).toContain("text/csv");
+});
+
+test("a tagged union with the tag in the variant is told by it, and the tag is added where the model has none", async () => {
+  answer = (request) => request.text().then((text) => new Response(text, { headers: { "content-type": "application/json" } }));
+  expect(await shape(client, { body: { kind: "circle", radius: 2 } })).toEqual({ kind: "circle", radius: 2 });
+  expect(await shape(client, { body: { kind: "square", side: 3 } })).toEqual({ kind: "square", side: 3 });
+  expect(JSON.parse(last().body)).toEqual({ kind: "square", side: 3 });
+  answer = () => Response.json({ kind: "circle", side: 3 });
+  await expect(shape(client, { body: { kind: "circle", radius: 1 } })).rejects.toBeInstanceOf(DecodeError);
+  answer = () => Response.json({ kind: "triangle" });
+  await expect(shape(client, { body: { kind: "circle", radius: 1 } })).rejects.toBeInstanceOf(DecodeError);
+});
+
+test("a tagged union with an envelope is told by the tag, and holds its value in the envelope", async () => {
+  answer = (request) => request.text().then((text) => new Response(text, { headers: { "content-type": "application/json" } }));
+  expect(await boxed(client, { body: { t: "n", v: 1 } })).toEqual({ t: "n", v: 1 });
+  expect(await boxed(client, { body: { t: "s", v: "x" } })).toEqual({ t: "s", v: "x" });
+  answer = () => Response.json({ t: "n", v: "x" });
+  await expect(boxed(client, { body: { t: "n", v: 1 } })).rejects.toBeInstanceOf(DecodeError);
+});
+
+test("a property that is read only is not sent, and one that is create only is not read", async () => {
+  answer = () => Response.json({ id: "7", name: "ann", password: "secret" });
+  const made = await createAccount(client, { body: { name: "ann", password: "secret", id: "forged" } as { name: string; password?: string } });
+  expect(JSON.parse(last().body)).toEqual({ name: "ann", password: "secret" });
+  expect(made).toEqual({ id: "7", name: "ann" });
+  answer = () => Response.json({ name: "ann" });
+  await expect(createAccount(client, { body: { name: "ann" } })).rejects.toBeInstanceOf(DecodeError);
+  answer = () => Response.json({ items: [{ id: "1", name: "a" }] });
+  expect(await listAccounts(client)).toEqual({ items: [{ id: "1", name: "a" }] });
+});
+
+test("a PDF and an image are the bytes they are, as a Blob", async () => {
+  const bytes = new Uint8Array([37, 80, 68, 70, 0, 255]);
+  answer = () => new Response(bytes, { headers: { "content-type": "application/pdf" } });
+  const pdf = await invoicePdf(client);
+  expect(pdf).toBeInstanceOf(Blob);
+  expect(pdf.type).toBe("application/pdf");
+  expect(new Uint8Array(await pdf.arrayBuffer())).toEqual(bytes);
+  answer = () => new Response(bytes, { headers: { "content-type": "image/webp" } });
+  const image = await logo(client);
+  expect(image.type).toBe("image/webp");
+  expect(last().headers.get("accept")).toContain("image/png");
+  expect(last().headers.get("accept")).toContain("image/webp");
+});
+
+test("a body longer than the limit is an error, as bytes too", async () => {
+  const small = createApi(`http://127.0.0.1:${server.port}`, { maxResponseSize: 4 });
+  answer = () => new Response(new Uint8Array(10), { headers: { "content-type": "application/pdf" } });
+  await expect(invoicePdf(small)).rejects.toBeInstanceOf(TransportError);
+});
+
+test("a status listed with a problem body and a plain JSON body is read as either", async () => {
+  answer = () => Response.json({ title: "no", status: 409 }, { status: 409, headers: { "content-type": "application/problem+json" } });
+  const problem = await conflict(client).catch((e) => e);
+  expect(problem).toBeInstanceOf(RefusedError);
+  expect(problem.refusal).toEqual({ status: 409, body: { title: "no", status: 409 } });
+  answer = () => Response.json({ error: "taken" }, { status: 409 });
+  const plain = await conflict(client).catch((e) => e);
+  expect(plain.refusal).toEqual({ status: 409, body: { error: "taken" } });
+  expect(last().headers.get("accept")).toContain("application/problem+json");
+  expect(last().headers.get("accept")).toContain("application/json");
+  answer = () => Response.json({ nope: 1 }, { status: 409 });
+  await expect(conflict(client)).rejects.toBeInstanceOf(DecodeError);
+});
+
+test("a model of no properties that states a JSON Schema with extensions is that schema", async () => {
+  answer = () => Response.json({ next: "abc", items: [] }, { headers: { "cache-control": "no-store" } });
+  const got = await cursored(client, { flags: ["on", "off"] });
+  expect(got.body).toEqual({ next: "abc", items: [] });
+  expect(last().url.searchParams.getAll("flags")).toEqual(["on", "off"]);
+  // the list: one to two, each different, each a flag
+  await expect(cursored(client, { flags: [] })).rejects.toBeInstanceOf(RequestError);
+  await expect(cursored(client, { flags: ["on", "on"] })).rejects.toBeInstanceOf(RequestError);
+  await expect(cursored(client, { flags: ["on", "off", "on"] as never })).rejects.toBeInstanceOf(RequestError);
+  // the string: not an object, within its limits, or null
+  answer = () => Response.json({ next: null, items: [] }, { headers: { "cache-control": "no-store" } });
+  expect((await cursored(client)).body.next).toBeNull();
+  answer = () => Response.json({ next: "abcdefghi", items: [] }, { headers: { "cache-control": "no-store" } });
+  await expect(cursored(client)).rejects.toBeInstanceOf(DecodeError);
+  answer = () => Response.json({ next: "", items: [] }, { headers: { "cache-control": "no-store" } });
+  await expect(cursored(client)).rejects.toBeInstanceOf(DecodeError);
+  // the constant
+  answer = () => Response.json({ next: "a", items: [] }, { headers: { "cache-control": "max-age=1" } });
+  await expect(cursored(client)).rejects.toBeInstanceOf(DecodeError);
 });

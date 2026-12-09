@@ -1,12 +1,13 @@
 /** The contract as the TypeScript client sees it: an operation, what it takes and what it answers, as TypeSpec types. */
-import { getDoc, getEncode, getSummary, isDeprecated, type ModelProperty, type Namespace, type Program, type Type, type Union } from "@typespec/compiler";
-import { type HttpOperation } from "@typespec/http";
+import { getDoc, getEncode, getFormat, getSummary, isDeprecated, type ModelProperty, type Namespace, type Program, type Type, type Union } from "@typespec/compiler";
+import { type HttpOperation, resolveRequestVisibility, type Visibility } from "@typespec/http";
 import { getOperationId } from "@typespec/openapi";
 import { getStreamOf } from "@typespec/streams";
 import { getContentType } from "@typespec/events";
 import { Refusal } from "../config.js";
 import { flattenUnion, isNull } from "../types/writer.js";
 import { camel, isName, isReserved, pascal } from "./names.js";
+import { extensionItems, extensionSchema } from "./extension.js";
 import { standardScalar } from "./zod.js";
 
 export interface Param {
@@ -42,6 +43,8 @@ export interface Answer {
   target?: Type;
   media: string;
   headers: Header[];
+  /** The body is bytes (a file, an image, a PDF): the client gives it as a `Blob`, with no schema. `media` lists the types it may have. */
+  blob?: true;
 }
 
 export interface EventVariant { name: string; type: Type; plain: boolean }
@@ -87,15 +90,27 @@ export interface Op {
   body?: Body;
   /** The media type the contract states for the body, when it states one. */
   bodyMedia?: string;
+  /** What a request of the operation sends: a property that is not visible to it is not in the request's schemas. */
+  visibility: Visibility;
   answers: Answer[];
   /** Each status the contract lists as a refusal (400 and up), with its body. */
-  refusals: { status: number; type?: Type; target?: Type; media: string }[];
+  /** `more` holds the other types of the JSON bodies a status is listed with (`application/problem+json` and `application/json`): the body is read as any of them. */
+  refusals: { status: number; type?: Type; target?: Type; media: string; more?: { type: Type; target: Type }[] }[];
   events?: Events;
 }
 
 /** Whether two bodies are of one type: the same type, or a model of one name in one namespace (a template is written out each time it is used). */
 const sameType = (a?: Type, b?: Type) =>
   a === b || (!!a && !!b && a.kind === b.kind && "name" in a && "name" in b && !!a.name && a.name === b.name && (a as any).namespace === (b as any).namespace && !(a as any).templateMapper);
+
+/** Whether a response body is bytes: `bytes`, a file, or a string the contract says is `binary`. */
+function binaryBody(program: Program, body: any): boolean {
+  if (body.bodyKind === "file") return !body.isText;
+  if (body.bodyKind !== "single") return false;
+  if (standardScalar(body.type) === "bytes") return true;
+  for (let s: any = body.type; s?.kind === "Scalar"; s = s.baseScalar) if (getFormat(program, s) === "binary") return true;
+  return false;
+}
 
 /** The scalars that are dates. */
 const DATES = ["utcDateTime", "offsetDateTime"];
@@ -120,6 +135,15 @@ function encodeIsTheHeaders(program: Program, property: ModelProperty, header: b
 /** A media type without its parameters (`application/json; charset=utf-8` is `application/json`). */
 const mediaOf = (type: string) => type.split(";")[0].trim().toLowerCase();
 const isJson = (media: string) => media === "application/json" || media.endsWith("+json");
+/** The media types a body is listed with: a tagged union (`@discriminated`) is a JSON object whatever its variants are (a variant that is a string would list text/plain). */
+const mediaTypes = (body: any): string[] => {
+  const t = body?.type;
+  if (t?.kind === "Union" && t.decorators.some((d: any) => d.definition?.name === "@discriminated")) return ["application/json"];
+  return ((body?.contentTypes ?? []) as string[]).map(mediaOf);
+};
+
+/** Whether a media type is text the client reads as a string: `text/plain`, `text/csv`, any `text/*` but a stream of events. */
+export const isText = (media: string) => /^text\//.test(media) && media !== "text/event-stream";
 
 /** Whether a type is an array. */
 export const isArray = (t: Type): boolean => {
@@ -127,7 +151,7 @@ export const isArray = (t: Type): boolean => {
     const rest = [...t.variants.values()].map((v) => v.type).filter((v) => !isNull(v));
     return rest.length === 1 && isArray(rest[0]);
   }
-  return t.kind === "Model" && (t.name === "Array" || (!!t.indexer && t.indexer.key.name === "integer" && t.properties.size === 0));
+  return t.kind === "Model" && (t.name === "Array" || (!!t.indexer && t.indexer.key.name === "integer" && t.properties.size === 0) || (extensionSchema(t)?.type === "array" && !!extensionItems(t)));
 };
 
 /** The element of a list, or the type itself. */
@@ -136,6 +160,7 @@ export function elementType(t: Type): Type {
     const rest = [...t.variants.values()].map((v) => v.type).filter((v) => !isNull(v));
     return rest.length === 1 ? elementType(rest[0]) : t;
   }
+  if (t.kind === "Model" && extensionSchema(t)?.type === "array") return extensionItems(t) ?? t;
   return t.kind === "Model" && t.indexer && t.indexer.key.name === "integer" ? t.indexer.value : t;
 }
 
@@ -151,6 +176,8 @@ export function textual(t: Type, seen = new Set<Type>()): boolean {
         return std !== undefined && std !== "bytes";
       }
       case "String": case "Number": case "Boolean": case "Enum": case "EnumMember": return true;
+      // (A model that states a string, a number or a boolean with `@extension`s is that.)
+      case "Model": { const stated = extensionSchema(t); return !!stated && ["string", "integer", "number", "boolean"].includes(stated.type as string); }
       case "Union": return flattenUnion(t).every(([, v]) => isNull(v.type) || textual(v.type, seen));
       default: return false;
     }
@@ -167,6 +194,7 @@ export function textIsString(t: Type): boolean {
   if (t.kind === "Enum") return [...t.members.values()].every((m) => typeof m.value !== "number");
   if (t.kind === "EnumMember") return typeof t.value !== "number";
   if (t.kind === "Union") return flattenUnion(t).every(([, v]) => isNull(v.type) || textIsString(v.type));
+  if (t.kind === "Model") { const stated = extensionSchema(t); if (stated) return stated.type === "string"; }
   return true;
 }
 
@@ -254,10 +282,17 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
         continue;
       }
       // A body that is a union with a string in it lists text/plain beside JSON: the string is a JSON string, so it is JSON.
-      const listed = (c.body.contentTypes as string[]).map(mediaOf);
+      const listed = mediaTypes(c.body);
+      // Bytes (an image, a PDF) are given as a Blob, whichever of the types the contract lists the server answers with.
+      if (binaryBody(program, c.body) && !listed.some((m) => isJson(m) || isText(m) || m === "text/event-stream")) {
+        if (status >= 400) throw new Refusal(`${route} ${status}: a refusal with a binary body is not generated: give it a JSON body`);
+        if (answers.some((a) => a.status === status)) throw new Refusal(`${route}: more than one shape for the status ${status} (multiple non-refusal response media, or headers, or a body and none): the client reads a status as one`);
+        answers.push({ status, media: listed.join(", ") || "application/octet-stream", blob: true, headers });
+        continue;
+      }
       const media = listed.find(isJson) ?? listed[0] ?? "application/json";
       if (new Set(listed).size > 1 && !listed.some(isJson)) throw new Refusal(`${route} ${status}: the response lists more than one media type (${(c.body.contentTypes as string[]).join(", ")}): a body is read as one`);
-      if (!isJson(media) && !["text/event-stream", "text/plain"].includes(media)) throw new Refusal(`${route}: unsupported response media type ${media}: a response is JSON (\`+json\` too), text/plain or a text/event-stream`);
+      if (!isJson(media) && media !== "text/event-stream" && !isText(media)) throw new Refusal(`${route}: unsupported response media type ${media}: a response is JSON (\`+json\` too), text (text/plain, text/csv, ...) or a text/event-stream`);
       let type: Type;
       if (media === "text/event-stream") {
         if (status >= 400) throw new Refusal(`${route} ${status}: a refusal is not a stream of events: give it a body of a model`);
@@ -282,16 +317,19 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
         type = u;
       } else {
         type = c.body.type;
-        if (media === "text/plain" && !textual(type)) throw new Refusal(`${route} ${status}: a text/plain body is a string, a number, a boolean or a scalar`);
+        if (isText(media) && !textual(type)) throw new Refusal(`${route} ${status}: a ${media} body is a string, a number, a boolean or a scalar`);
         const loose = allowUntyped ? undefined : untyped(type);
         if (loose) problems.push(`${route} ${status}: the response carries an untyped value (${loose})`);
       }
       if (status >= 400) {
         const own = { status, type: media === "text/event-stream" ? undefined : type, target: (c.body.property as Type | undefined) ?? type, media: media === "text/event-stream" ? "" : media };
         const first = refusals.find((x) => x.status === status);
-        // The client reads a status as one body: a second that is not the first would be read as it, and fail.
-        if (first && (first.media !== own.media || (first.type !== own.type && !sameType(first.type, own.type)))) {
-          throw new Refusal(`${route}: the refusal ${status} has more than one body (${first.media || "none"}, ${own.media || "none"}): the client reads a status as one`);
+        // The client reads a status as one body. Bodies that are all JSON (`application/problem+json` and `application/json`) are read as any of their types; a body of another kind is not.
+        if (first && !(first.media === own.media && (first.type === own.type || sameType(first.type, own.type)))) {
+          const json = first.type && own.type && first.media.split(", ").every(isJson) && isJson(own.media);
+          if (!json) throw new Refusal(`${route}: the refusal ${status} has more than one body (${first.media || "none"}, ${own.media || "none"}): the client reads a status as one`);
+          if (!first.media.split(", ").includes(own.media)) first.media += `, ${own.media}`;
+          if (![first.type!, ...(first.more ?? []).map((m) => m.type)].some((t) => t === own.type || sameType(t, own.type))) (first.more ??= []).push({ type: own.type!, target: own.target });
         }
         if (!first) refusals.push(own);
         continue;
@@ -304,7 +342,7 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
 
   const b = op.parameters.body;
   const body = b ? readBody(b, route) : undefined;
-  const listed: string[] = ((b as any)?.contentTypes ?? []).map(mediaOf);
+  const listed: string[] = mediaTypes(b);
   // A JSON body is sent as JSON, whichever other media the contract lists with it (a union with a string in it lists text/plain too).
   const bodyMedia = body?.kind === "json" ? listed.find(isJson) ?? listed[0] : listed[0];
   if (body?.kind === "json") {
@@ -317,14 +355,14 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
   return {
     method, type: pascal(operationId), operationId, verb: op.verb, path: op.path,
     summary: getSummary(program, op.operation), description: getDoc(program, op.operation), deprecated: isDeprecated(program, op.operation),
-    params, fixed, body, bodyMedia,
+    params, fixed, body, bodyMedia, visibility: resolveRequestVisibility(program, op.operation, op.verb),
     answers, refusals, events,
   };
 }
 
 /** What a request body is: JSON of a type, bytes, or a form of parts. */
 function readBody(body: any, route: string): Body {
-  const media: string[] = (body.contentTypes ?? []).map(mediaOf);
+  const media: string[] = mediaTypes(body);
   const optional = !!body.property?.optional;
   if (body.bodyKind === "multipart") {
     if (optional) throw new Refusal(`${route}: a multipart body is required: a form is not left out`);

@@ -15,7 +15,10 @@ export type { EmitterOptions } from "./options.js";
 /** The emitter is named by its package, which is also what the generated files say wrote them. */
 export const $lib = createTypeSpecLibrary({
   name: pkg.name,
-  diagnostics: { unsupported: { severity: "error", messages: { default: paramMessage`${"message"}` } } },
+  diagnostics: {
+    unsupported: { severity: "error", messages: { default: paramMessage`${"message"}` } },
+    skipped: { severity: "warning", messages: { default: paramMessage`${"message"}` } },
+  },
   emitter: { options },
 });
 
@@ -44,13 +47,15 @@ export async function $onEmit(context: EmitContext<EmitterOptions>) {
   // Both languages are read before either is written: a contract one cannot carry writes nothing.
   let rust: Record<string, string> = {};
   let typescript: Record<string, string> = {};
+  let skipped: string[] = [];
   try {
     if (config.rust) rust = await rustFiles();
-    if (config.typescript) typescript = generateTypeScript(program, config, services);
+    if (config.typescript) ({ files: typescript, skipped } = generateTypeScript(program, config, services));
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return refuse(error.message);
   }
+  for (const message of skipped) $lib.reportDiagnostic(program, { code: "skipped", format: { message }, target: NoTarget });
   for (const [name, content] of Object.entries(rust)) await write(rustDir, name, content);
   for (const [name, content] of Object.entries(typescript)) await write(tsDir, name, content);
 

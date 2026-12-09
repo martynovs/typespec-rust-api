@@ -1,5 +1,10 @@
 # Changes
 
+**0.6.1**
+- TypeScript client: a `text/*` response (`text/csv`) is a `string`; a response that is bytes (`bytes`, a `File`, a string with `@format("binary")`; an image, a PDF) is a `Blob`, whichever of the listed media types the server answers with; a status listed with two JSON bodies (`application/problem+json` and `application/json`) is read as either; `@discriminated` unions are `z.discriminatedUnion` (with `envelope: "none"` the variant is the model, the tag added when it does not declare it); `@visibility` is carried: a model that holds a property that is not visible to every visibility has a schema for each (`Pet` for responses, `PetCreate`, `PetUpdate`, `PetCreateOrUpdate` for requests).
+- TypeScript client: a model with no properties whose `@extension`s state a JSON Schema (`type`, `const`, `minLength`, `items` as a `$ref`, ...) is that schema, as the document inlines it. It was an object that holds nothing, which a string does not match.
+- New option `skip-unsupported-operations`: with `ts-output-dir`, an operation the TypeScript writers cannot carry is left out, with a warning, instead of failing the emit.
+
 **0.6.0**
 - **Breaking:** the files are written to `rust-output-dir` (the Rust files) and `ts-output-dir` (the TypeScript ones), each its own directory, and `emitter-output-dir` is not used: a `tspconfig.yaml` that had `emitter-output-dir: "{output-dir}/rust"` writes `rust-output-dir: "{output-dir}/rust"`, and an emit with neither is refused.
 - A TypeScript client: `ts-output-dir` writes `schemas.ts` (the wire types as zod 4 schemas, with their types), `client.ts` (a ky 2 client with a typed method for each operation, request and response checked against the schemas, the refusals the contract lists thrown as typed errors, files, forms and event streams), and the `utils.ts` it imports (the errors it throws, and what it writes requests and reads responses with). `rust-output-dir` says where the Rust files go; with `ts-output-dir` alone there are none. See [The TypeScript client](README.md#the-typescript-client).

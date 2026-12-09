@@ -7,6 +7,7 @@ import "./lib.tsp";
 
 using Http;
 using Events;
+using OpenAPI;
 using SSE;
 
 /** Everything the TypeScript writers have to carry that the pet store does not. */
@@ -255,3 +256,51 @@ union Ticks {
   @contentType("text/plain") note: string,
 }
 @route("/ticks") @get op ticks(): SSEStream<Ticks>;
+
+/** Text of another kind than plain: a CSV export is the text it is. */
+@route("/export.csv") @get op exportCsv(): { @header("content-type") ct: "text/csv"; @body body: string };
+
+/** A tagged union whose variant is the model itself, the tag a property of it (declared by one variant, added to the other). */
+@discriminated(#{ envelope: "none", discriminatorPropertyName: "kind" })
+union Shape { circle: Circle, square: Square }
+model Circle { kind: "circle"; radius: float64 }
+model Square { side: float64 }
+@route("/shape") @post op shape(@body body: Shape): Shape;
+
+/** A tagged union with an envelope: `{ t: "n", v: 1 }`. */
+@discriminated(#{ envelope: "object", discriminatorPropertyName: "t", envelopePropertyName: "v" })
+union Boxed { n: int32, s: string }
+@route("/boxed") @post op boxed(@body body: Boxed): Boxed;
+
+/** A model that is read as it is and written as another: the server's `id` is not sent, the client's `password` is not read. */
+model Account {
+  @visibility(Lifecycle.Read) id: string;
+  name: string;
+  @visibility(Lifecycle.Create) password?: string;
+}
+model Accounts { items: Account[] }
+@route("/accounts") @post op createAccount(@body body: Account): Account;
+@route("/accounts") @get op listAccounts(): Accounts;
+
+/** Bytes: a PDF the string of which the contract says is binary, and an image of one of several types. */
+@format("binary") scalar Binary extends string;
+@route("/invoice.pdf") @get op invoicePdf(): { @statusCode _: 200; @header contentType: "application/pdf"; @body body: Binary };
+@route("/logo") @get op logo(): { @statusCode _: 200; @header contentType: "image/png" | "image/jpeg" | "image/webp"; @body body: bytes };
+
+/** One status listed with two JSON bodies, `application/problem+json` and `application/json`: it is read as either. */
+model Problem2 { title: string; status: int32 }
+model Plain2 { error: string }
+@route("/conflict") @post op conflict(): Left
+  | { @statusCode _: 409; @header contentType: "application/problem+json"; @body body: Problem2 }
+  | { @statusCode _: 409; @header contentType: "application/json"; @body body: Plain2 };
+
+/** A model with no properties whose extensions state the JSON Schema: a string with limits, a constant, and a list of an enum. */
+@extension("type", "string") @extension("minLength", 1) @extension("maxLength", 8)
+model Cursor<_ = never> {}
+@extension("type", "string") @extension("const", "no-store")
+model NoStoreValue<_ = never> {}
+enum Flag { on, off }
+@extension("type", "array") @extension("items", #{ $ref: "#/components/schemas/Flag" }) @extension("minItems", 1) @extension("maxItems", 2) @extension("uniqueItems", true)
+model FlagList<_ = never> {}
+model Cursored { next: Cursor | null; items: string[] }
+@route("/cursored") @get op cursored(@query(#{ explode: true }) flags?: FlagList): { @header("cache-control") cc: NoStoreValue; @body body: Cursored };

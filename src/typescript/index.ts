@@ -28,9 +28,11 @@ function declared(program: Program, ns: Namespace, writer: SchemaWriter) {
 }
 
 /** The files of the TypeScript client, by name: `schemas.ts` always, and `client.ts` with the `utils.ts` it imports when the contract has a service. */
-export function generateTypeScript(program: Program, config: Config, services: HttpService[]): Record<string, string> {
+export function generateTypeScript(program: Program, config: Config, services: HttpService[]): { files: Record<string, string>; skipped: string[] } {
   const writer = new SchemaWriter(program);
   const problems: string[] = [];
+  /** The operations left out (with `skip-unsupported-operations`), and why. */
+  const skipped: string[] = [];
   const written: Service[] = [];
   // The operations are functions of one file: two (of one service or of two) cannot both be `listPets`.
   const functions = new Set<string>();
@@ -42,7 +44,21 @@ export function generateTypeScript(program: Program, config: Config, services: H
     if (names.has(name)) throw new Refusal(`${name}: two services are both the client ${name}Client: rename one in the contract`);
     names.add(name);
     declared(program, svc.namespace, writer);
-    const ops = svc.operations.map((op) => readOp(program, config.allowUntyped, (t) => writer.untyped(t), problems, svc.namespace, op));
+    const ops: ReturnType<typeof readOp>[] = [];
+    for (const op of svc.operations) {
+      const before = problems.length;
+      try {
+        const o = readOp(program, config.allowUntyped, (t) => writer.untyped(t), problems, svc.namespace, op);
+        // An operation is tried on its own, with schemas of its own, before it is part of the client: one that cannot be written is left out whole.
+        if (config.skipUnsupported) clientFile(config, new SchemaWriter(program), [{ name, doc: undefined, ops: [o] }]);
+        ops.push(o);
+      } catch (error) {
+        if (!config.skipUnsupported || !(error instanceof Refusal)) throw error;
+        problems.length = before;
+        const route = `${op.verb.toUpperCase()} ${op.path}`;
+        skipped.push(`${route} is left out of the TypeScript client: ${error.message.startsWith(route) ? error.message.slice(route.length).replace(/^:?\s*/, "") : error.message}`);
+      }
+    }
     for (const o of ops) {
       if (functions.has(o.method)) throw new Refusal(`${getNamespaceFullName(svc.namespace)}: two operations are both the function ${o.method}: rename one in the contract`);
       functions.add(o.method);
@@ -51,5 +67,5 @@ export function generateTypeScript(program: Program, config: Config, services: H
   }
   if (problems.length) throw new Refusal(`untyped responses are not generated; name their shape in the contract:\n  ${problems.join("\n  ")}`);
   const client = written.length ? clientFile(config, writer, written) : undefined;
-  return { "schemas.ts": writer.file(config.generator), ...(client ? { "client.ts": client.client, "utils.ts": client.utils } : {}) };
+  return { files: { "schemas.ts": writer.file(config.generator), ...(client ? { "client.ts": client.client, "utils.ts": client.utils } : {}) }, skipped };
 }

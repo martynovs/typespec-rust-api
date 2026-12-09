@@ -102,6 +102,30 @@ export function limitOf(api: KyInstance, fallback: number): number {
   return limits.get(api) ?? fallback;
 }
 
+/** The body of a response as bytes, counted as it is read (up to limit): a Blob of the type the server said. */
+export async function readBlob(response: Response, limit: number): Promise<Blob> {
+  try {
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    if (response.body) {
+      const reader = response.body.getReader();
+      let size = 0;
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.length;
+        if (size > limit) {
+          await reader.cancel().catch(() => undefined);
+          throw new TransportError("the response body is longer than " + limit + " bytes");
+        }
+        parts.push(chunk.value as Uint8Array<ArrayBuffer>);
+      }
+    }
+    return new Blob(parts, { type: response.headers.get("content-type") ?? "" });
+  } catch (error) {
+    throw error instanceof TransportError ? error : transport(error);
+  }
+}
+
 export function transport(error: unknown): unknown {
   if (error instanceof Error && error.name === "AbortError") return error;
   return new TransportError("the transport failed: " + (error instanceof Error ? error.message : String(error)), { cause: error });

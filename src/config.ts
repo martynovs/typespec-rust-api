@@ -42,6 +42,8 @@ export interface Config {
   maxFormParts: number;
   /** Whether a response may carry an untyped `serde_json::Value`. */
   allowUntyped: boolean;
+  /** Whether an operation the TypeScript writers cannot carry is left out (with a warning) rather than failing the emit. */
+  skipUnsupported: boolean;
   /** `typespec`: schemas written by hand to match `@typespec/openapi3` to the letter; `derived`: whatever utoipa's derive writes; `none`: no document, so no utoipa. */
   document: "typespec" | "derived" | "none";
   /** How an enum is written in a `typespec` document: `default`, one `enum`; `annotated`, a `oneOf` of `const` members with their titles and docs (as `@typespec/openapi3`'s option of the name). */

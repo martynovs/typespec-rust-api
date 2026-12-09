@@ -37,19 +37,14 @@ HEAD
   fi
 }
 
-refuse visibility "@visibility is not generated" <<'TSP'
-model Pet { @visibility(Lifecycle.Read) id: string; name: string }
-@route("/p") @get op get(): Pet;
-TSP
-
-refuse unused-model-is-left-out-but-a-used-one-is-refused "@visibility is not generated" <<'TSP'
-model Unused { @visibility(Lifecycle.Read) id: string }
-model Used { @visibility(Lifecycle.Read) id: string }
+refuse unused-model-is-left-out-but-a-used-one-is-refused "@encode is not generated" <<'TSP'
+model Unused { @encode("unixTimestamp", int32) at: utcDateTime }
+model Used { @encode("unixTimestamp", int32) at: utcDateTime }
 @route("/p") @get op get(): Used;
 TSP
 
-refuse unused-model-in-a-cycle-with-a-used-one "@visibility is not generated" <<'TSP'
-model A { x: B; @visibility(Lifecycle.Read) y: string }
+refuse unused-model-in-a-cycle-with-a-used-one "@encode is not generated" <<'TSP'
+model A { x: B; @encode("unixTimestamp", int32) y: utcDateTime }
 model B { a?: A; v: string }
 @route("/p") @get op get(): B;
 TSP
@@ -57,14 +52,6 @@ TSP
 refuse encode "@encode is not generated" <<'TSP'
 model Pet { @encode("unixTimestamp", int32) at: utcDateTime }
 @route("/p") @get op get(): Pet;
-TSP
-
-refuse discriminated "@discriminated is not generated" <<'TSP'
-model A { kind: "a" }
-model B { kind: "b" }
-@discriminated(#{ envelope: "none" })
-union AB { a: A, b: B }
-@route("/p") @get op get(): AB;
 TSP
 
 refuse self-list "holds itself with no property between" <<'TSP'
@@ -214,8 +201,12 @@ model Pair { a: string }
 @route("/p") @get op get(): { @header("x-pair") pair: Pair; @body body: string };
 TSP
 
-refuse binary-response "unsupported response media type" <<'TSP'
-@route("/p") @get op get(): { @header("content-type") ct: "application/octet-stream"; @body body: bytes };
+refuse binary-refusal "a refusal with a binary body is not generated" <<'TSP'
+@route("/p") @get op get(): string | { @statusCode _: 404; @header("content-type") ct: "application/pdf"; @body body: bytes };
+TSP
+
+refuse unsupported-media "unsupported response media type application/xml" <<'TSP'
+@route("/p") @get op get(): { @header("content-type") ct: "application/xml"; @body body: string };
 TSP
 
 refuse rust-options "leaves the Rust files out" "client=true" <<'TSP'

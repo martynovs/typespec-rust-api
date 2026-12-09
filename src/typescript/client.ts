@@ -1,7 +1,7 @@
 /** The TypeScript of `client.ts`: a client of the contract over ky, with each request and response checked by zod. */
 import type { Type } from "@typespec/compiler";
 import { type Config, Refusal } from "../config.js";
-import { type Answer, type Events, type Header, type Op, type Param, textIsString } from "./contract.js";
+import { type Answer, type Events, type Header, type Op, type Param, isText, textIsString } from "./contract.js";
 import { camel, generatedNotice, isReserved, jsdoc, key, pascal, q } from "./names.js";
 import * as runtime from "./runtime.js";
 import type { SchemaWriter } from "./zod.js";
@@ -114,12 +114,12 @@ ${cases.join("\n")}
       const b = o.body;
       let code: string;
       if (b.kind === "json") {
-        code = writer.finish(writer.expr(b.type, b.target), "s.");
+        code = writer.finish(writer.under(o.visibility, () => writer.expr(b.type, b.target)), "s.");
       } else if (b.kind === "bytes") {
         code = "bytesSchema";
       } else {
         code = `z.object({\n${b.parts.map((part) => {
-          let one = part.kind === "file" ? "uploadFileSchema" : writer.finish(writer.expr(part.type!), "s.");
+          let one = part.kind === "file" ? "uploadFileSchema" : writer.finish(writer.under(o.visibility, () => writer.expr(part.type!)), "s.");
           if (part.multi) one = `z.array(${one})`;
           if (part.optional) one = `${one}.optional()`;
           return `    ${key(part.field)}: ${one},`;
@@ -144,14 +144,18 @@ ${cases.join("\n")}
       let bodyTs: string | undefined;
       let read: string[] = [];
       let value: string | undefined;
-      if (isEventsMedia(a)) {
+      if (a.blob) {
+        bodyTs = "Blob";
+        read = [`const blob = await readBlob(response${bounded});`];
+        value = "blob";
+      } else if (isEventsMedia(a)) {
         bodyTs = `${o.events!.name}Stream`;
         value = `eventsOf(response, decode${o.events!.name}Event, limit)`;
       } else if (a.type) {
         const { schema, ts } = schemaOf(a.type, `${m}Body${a.status}`, consts, a.target ?? a.type);
         bodyTs = ts;
         read = [`const text = await readText(response${bounded});`];
-        if (a.media === "text/plain") {
+        if (isText(a.media)) {
           value = `decodeText(${a.status}, text, ${schema}, ${!textIsString(a.type)})`;
         } else {
           value = `decodeJson(${a.status}, text, ${schema})`;
@@ -174,10 +178,13 @@ ${cases.join("\n")}
     const refusalTypes: string[] = [];
     for (const r of o.refusals) {
       if (r.type && r.media) {
-        const { schema, ts } = schemaOf(r.type, `${m}Refusal${r.status}`, consts, r.target ?? r.type);
+        // The bodies a status is listed with, of types that differ (`problem+json` and `json`), are read as any of them.
+        const bodies = [{ type: r.type, target: r.target ?? r.type }, ...(r.more ?? [])].map((b, i) => schemaOf(b.type, `${m}Refusal${r.status}${i ? `Or${i + 1}` : ""}`, consts, b.target));
+        const schema = bodies.length > 1 ? `z.union([${bodies.map((b) => b.schema).join(", ")}])` : bodies[0]!.schema;
+        const ts = bodies.map((b) => b.ts).join(" | ");
         refusalTypes.push(`{ status: ${r.status}; body: ${ts} }`);
         let decode: string;
-        if (r.media === "text/plain") {
+        if (isText(r.media)) {
           decode = `decodeText(${r.status}, text, ${schema}, ${!textIsString(r.type)})`;
         } else {
           decode = `decodeJson(${r.status}, text, ${schema})`;

@@ -1,11 +1,13 @@
 /** Reads TypeSpec types and writes the zod schema each one is: the contents of `schemas.ts`. */
 import {
   getDoc, getExamples, getFormat, getMaxItems, getMaxLength, getMaxValue, getMaxValueExclusive, getMinItems, getMinLength, getMinValue,
-  getMinValueExclusive, getNamespaceFullName, getPattern, getSummary, isDeprecated, serializeValueAsJson, getEncode,
+  getDiscriminatedUnion, getMinValueExclusive, getNamespaceFullName, getPattern, getSummary, isDeprecated, serializeValueAsJson, getEncode,
   type Model, type ModelProperty, type Program, type Type, type Union,
 } from "@typespec/compiler";
+import { getVisibilitySuffix, isVisible, Visibility } from "@typespec/http";
 import { Refusal } from "../config.js";
 import { deepVariants, elementOf, flattenUnion, isNever, isNull, onlyLiterals, ownAndInherited } from "../types/writer.js";
+import { extensionSchema, type JsonSchema, refTarget } from "./extension.js";
 import { generatedNotice, ident, isName, isReserved, jsdoc, key, q } from "./names.js";
 
 /** What a schema can be refined with: its constraints are the ones of its kind. */
@@ -81,6 +83,9 @@ export class SchemaWriter {
   private readonly sites: number[] = [];
   /** Names of schemas that a property refers to before they are finished: it is then a getter. */
   private pending = new Set<string>();
+  /** The visibility the schemas are written for: what a response holds (`Read`), or what a request of the operation sends. */
+  private visibility: Visibility = Visibility.Read;
+  private readonly restrictedMemo = new Map<Type, boolean>();
   private usesInt64 = false;
   private usesUint64 = false;
   private usesHttpDate = false;
@@ -138,6 +143,13 @@ export class SchemaWriter {
    * it is the schema of (a model refers to itself through a getter).
    */
   private define(name: string, identity: string, type: Type, make: () => string): string {
+    // A type that has a property visible to some of reading, creating and updating but not all is a schema for each visibility it is written under: the one of a response
+    // keeps the name, the one of a request is `PetCreate`, `PetUpdate`, `PetCreateOrUpdate`.
+    if (this.visibility !== Visibility.Read && this.restricted(type)) {
+      const suffix = getVisibilitySuffix(this.visibility, Visibility.Read);
+      name += suffix;
+      identity += `#${suffix}`;
+    }
     const known = this.names.get(identity);
     if (known !== undefined) {
       if (this.frames.includes(known)) this.recurse(known);
@@ -179,6 +191,46 @@ export class SchemaWriter {
     this.pending.delete(chosen);
     this.defs.set(chosen, `${this.docOf(type)}export const ${chosen} = ${code};\nexport type ${chosen} = z.infer<typeof ${chosen}>;`);
     return ref(chosen);
+  }
+
+  /** The schemas written inside `fn` are the ones of `visibility`: a property that is not visible to it is left out. */
+  under<T>(visibility: Visibility, fn: () => T): T {
+    const before = this.visibility;
+    this.visibility = visibility;
+    try {
+      return fn();
+    } finally {
+      this.visibility = before;
+    }
+  }
+
+  /** Whether a property is read, created and updated alike: one that is not makes a model that holds it a schema for each visibility. */
+  private differs(p: ModelProperty): boolean {
+    return [Visibility.Read, Visibility.Create, Visibility.Update].some((v) => !isVisible(this.program, p, v));
+  }
+
+  /** Whether a type holds, anywhere in it, a property whose visibility differs. */
+  private restricted(t: Type, seen = new Set<Type>(), root = true): boolean {
+    const known = root ? this.restrictedMemo.get(t) : undefined;
+    if (known !== undefined) return known;
+    let found = false;
+    if (!seen.has(t)) {
+      seen.add(t);
+      switch (t.kind) {
+        case "Model":
+          found = (!!t.indexer && this.restricted(t.indexer.value, seen, false)) || (!!t.baseModel && this.restricted(t.baseModel, seen, false))
+            || [...t.properties.values()].some((p) => this.differs(p) || this.restricted(p.type, seen, false));
+          break;
+        case "Union":
+          found = [...t.variants.values()].some((v) => this.restricted(v.type, seen, false));
+          break;
+        case "Tuple":
+          found = t.values.some((v) => this.restricted(v, seen, false));
+          break;
+      }
+    }
+    if (root) this.restrictedMemo.set(t, found);
+    return found;
   }
 
   /** A schema is referred to while it is being defined: only a property can say so, lazily, as a getter. */
@@ -384,7 +436,6 @@ export class SchemaWriter {
   }
 
   private union(t: Union, target: Type): string {
-    if ((t as any).decorators.some((d: any) => d.definition?.name === "@discriminated")) throw new Refusal(`${t.name ?? "a union"}: @discriminated is not generated: the wire shape of a tagged union is not the one of the schema`);
     // A named union is one schema for every property that holds it: what one property states of it (a limit) is not the union's.
     const make = () => this.unionBody(t, t.name ? t : target);
     if (t.name) return this.define(this.nameOf(t), this.identity(t), t, make);
@@ -398,7 +449,39 @@ export class SchemaWriter {
     }
   }
 
+  /**
+   * A union marked `@discriminated`: each variant is told by the value of one property, `z.discriminatedUnion`. With `envelope: "none"` the variant is the model itself (the
+   * property is added to it when it does not have it); with the default envelope it is `{ <discriminator>: key, <envelope>: value }`.
+   */
+  private discriminated(t: Union): string {
+    const [union] = getDiscriminatedUnion(this.program, t);
+    if (!union) throw new Refusal(`${t.name ?? "a union"}: @discriminated is not valid here: the compiler could not read its variants`);
+    if (union.defaultVariant) throw new Refusal(`${t.name ?? "a union"}: @discriminated with a default variant is not generated: a value that no variant tells is not a schema zod can write`);
+    const { envelope, discriminatorPropertyName: tag, envelopePropertyName: boxed } = union.options;
+    const options: string[] = [];
+    for (const [name, variant] of union.variants) {
+      const label = `${t.name ?? "a union"}.${name}`;
+      if (envelope !== "none") {
+        options.push(`z.object({ ${key(tag)}: z.literal(${q(name)}), ${key(boxed)}: ${this.expr(variant)} })`);
+        continue;
+      }
+      if (variant.kind !== "Model" || variant.indexer || !variant.properties.size && !variant.baseModel) {
+        throw new Refusal(`${label}: a @discriminated union with envelope: "none" has models for variants (the discriminator is a property of the variant itself)`);
+      }
+      const own = ownAndInherited(variant).find((p) => p.name === tag);
+      if (!own) {
+        options.push(`${this.expr(variant)}.extend({ ${key(tag)}: z.literal(${q(name)}) })`);
+      } else if (own.type.kind === "String" && own.type.value === name) {
+        options.push(this.expr(variant));
+      } else {
+        throw new Refusal(`${label}: the property ${tag} is not the literal ${q(name)}, which is how the variant is told from the others: write \`${tag}: ${q(name)}\``);
+      }
+    }
+    return `z.discriminatedUnion(${q(tag)}, [${options.join(", ")}])`;
+  }
+
   private unionBody(t: Union, target: Type): string {
+    if ((t as any).decorators.some((d: any) => d.definition?.name === "@discriminated")) return this.discriminated(t);
     const flat = flattenUnion(t);
     const variants = onlyLiterals(flat) ? deepVariants(flat) : flat;
     const nonNull = variants.filter(([, v]) => !isNull(v.type));
@@ -437,7 +520,60 @@ export class SchemaWriter {
     return holdsOpen ?`z.union([${inner}, z.null()])` : `${inner}.nullable()`;
   }
 
+  /**
+   * The schema a JSON Schema states (the `@extension`s of a model with no properties): written where it stands, as the document inlines it. A `$ref` is a type of the contract.
+   */
+  private jsonSchema(js: JsonSchema, from: Model): string {
+    if (typeof js.$ref === "string") {
+      const named = refTarget(from, js.$ref);
+      if (!named) throw new Refusal(`${from.name}: the $ref ${js.$ref} names no type of the contract`);
+      return this.expr(named);
+    }
+    const text = (v: unknown) => String(v);
+    if (js.const !== undefined) return `z.literal(${JSON.stringify(js.const)})`;
+    if (Array.isArray(js.enum)) return this.literals(js.enum as (string | number | boolean)[]);
+    let code: string;
+    const calls: string[] = [];
+    const add = (call: string, value: unknown) => { if (value !== undefined) calls.push(`.${call}(${text(value)})`); };
+    switch (js.type) {
+      case "string": {
+        const format = typeof js.format === "string" ? js.format : undefined;
+        code = format && FORMATS[format] ? FORMATS[format] : "z.string()";
+        add("min", js.minLength);
+        add("max", js.maxLength);
+        if (typeof js.pattern === "string") {
+          try { new RegExp(js.pattern, "u"); calls.push(`.regex(new RegExp(${q(js.pattern)}, "u"))`); } catch {
+            try { new RegExp(js.pattern); } catch { throw new Refusal(`${from.name}: the pattern ${q(js.pattern)} is not a regular expression JavaScript reads`); }
+            calls.push(`.regex(new RegExp(${q(js.pattern)}))`);
+          }
+        }
+        break;
+      }
+      case "integer": case "number": {
+        if (js.type === "integer") { this.usesInt64 = true; code = ref("_int64"); } else code = "z.number()";
+        add("min", js.minimum);
+        add("max", js.maximum);
+        add("gt", js.exclusiveMinimum);
+        add("lt", js.exclusiveMaximum);
+        break;
+      }
+      case "boolean": code = "z.boolean()"; break;
+      case "array": {
+        if (typeof js.items !== "object" || js.items === null) throw new Refusal(`${from.name}: an array with no \`items\` is a list of anything: say what it holds`);
+        code = `z.array(${this.jsonSchema(js.items as JsonSchema, from)})`;
+        add("min", js.minItems);
+        add("max", js.maxItems);
+        if (js.uniqueItems === true) calls.push('.refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, "expected items that differ")');
+        break;
+      }
+      default: throw new Refusal(`${from.name}: the JSON Schema type ${JSON.stringify(js.type)} is not generated`);
+    }
+    return code + calls.join("");
+  }
+
   private model(t: Model, target: Type): string {
+    const stated = extensionSchema(t);
+    if (stated) return this.jsonSchema(stated, t);
     const element = elementOf(t);
     if (t.name === "Array" && element && (!t.indexer || t.namespace?.name === "TypeSpec")) {
       return this.refine(`z.array(${this.expr(element)})`, "array", target);
@@ -463,7 +599,7 @@ export class SchemaWriter {
         : `z.record(z.string(), ${this.expr(t.indexer.value)})`;
     }
     const at = this.frames.length - 1;
-    const props = ownAndInherited(t).map((p) => this.property(p, at));
+    const props = ownAndInherited(t).filter((p) => isVisible(this.program, p, this.visibility)).map((p) => this.property(p, at));
     const body = props.length ? `{\n${props.join("\n")}\n}` : "{}";
     // `...Record<never>` closes a model, and `...Record<T>` types what it does not list.
     if (t.indexer && isNever(t.indexer.value)) return `z.strictObject(${body})`;
@@ -472,9 +608,6 @@ export class SchemaWriter {
   }
 
   private property(p: ModelProperty, owner: number): string {
-    if (p.decorators.some((d: any) => d.definition?.name === "@visibility" || d.definition?.name === "@invisible")) {
-      throw new Refusal(`${p.model?.name ?? "a model"}.${p.name}: @visibility is not generated: one schema serves every operation, so the wire shape cannot differ between them`);
-    }
     if (getEncode(this.program, p)) throw new Refusal(`${p.model?.name ?? "a model"}.${p.name}: @encode is not generated: the wire type would differ from the type of the schema`);
     this.sites.push(owner);
     const before = new Set(this.pending);

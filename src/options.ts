@@ -46,6 +46,8 @@ export interface EmitterOptions {
   "max-query-pairs"?: number;
   /** `forbid` (default) fails the emit for a response with no named shape; `allow` types it `serde_json::Value`. */
   "untyped-responses"?: "forbid" | "allow";
+  /** With `ts-output-dir`: leave out each operation the TypeScript writers cannot carry (a warning names it and says why) instead of failing the emit. Default `false`. */
+  "skip-unsupported-operations"?: boolean;
   /** `derived` (default): the document utoipa's derives write. `typespec`: schemas written by hand to match `@typespec/openapi3` exactly. `none`: no document, and the generated code does not use utoipa. */
   document?: "derived" | "typespec" | "none";
   /** With `document: typespec`, how an enum is written, as the option of `@typespec/openapi3` of this name: `default` (one `enum`), or `annotated` (a `oneOf` of `const` members, with their `@summary` and `@doc`). */
@@ -123,6 +125,7 @@ export const options: JSONSchemaType<EmitterOptions> = {
     "type-map": typeMapSchema as never,
     "extension-expr": extensionExprSchema as never,
     "untyped-responses": { type: "string", enum: ["forbid", "allow"], nullable: true, description: "Whether a response may carry an untyped value.", default: "forbid" },
+    "skip-unsupported-operations": { type: "boolean", nullable: true, description: "With ts-output-dir: leave out each operation the TypeScript writers cannot carry (a warning names it) instead of failing the emit.", default: false },
   },
   required: [],
 };
@@ -189,7 +192,7 @@ export function resolveConfig(o: EmitterOptions, generator: string): { config: C
   if (!rust && !typescript) return { error: "nothing is written: set rust-output-dir (the Rust files) and/or ts-output-dir (schemas.ts, client.ts and utils.ts); emitter-output-dir is not used" };
   if (!rust) {
     // What is left of the options is what the Rust files are for.
-    const rustOnly = (Object.keys(o) as (keyof EmitterOptions)[]).filter((name) => name !== "ts-output-dir" && name !== "client-max-body-bytes" && name !== "untyped-responses" && o[name] !== undefined);
+    const rustOnly = (Object.keys(o) as (keyof EmitterOptions)[]).filter((name) => name !== "ts-output-dir" && name !== "client-max-body-bytes" && name !== "untyped-responses" && name !== "skip-unsupported-operations" && o[name] !== undefined);
     if (rustOnly.length) return { error: `no rust-output-dir leaves the Rust files out, which ${rustOnly.join(", ")} ${rustOnly.length > 1 ? "are" : "is"} for: set rust-output-dir to write them too` };
   }
   const typesPath = o["types-path"] ?? "crate::types";
@@ -237,6 +240,7 @@ export function resolveConfig(o: EmitterOptions, generator: string): { config: C
       maxFormFieldBytes: o["max-form-field-bytes"] ?? 65536,
       maxFormParts: o["max-form-parts"] ?? 128,
       allowUntyped: o["untyped-responses"] === "allow",
+      skipUnsupported: o["skip-unsupported-operations"] ?? false,
       document,
       enumStrategy: o["enum-strategy"] ?? "default",
       requireJson: o["require-json-content-type"] ?? true,

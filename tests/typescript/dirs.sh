@@ -48,4 +48,33 @@ expect both "rust/types.rs rust/axum.rs ts/schemas.ts ts/client.ts" "emitter" "r
 expect rust-only "rust/types.rs" "ts" "rust-output-dir=$work/rust-only/rust"
 expect from-the-output-dir "from-the-output-dir/rust/types.rs from-the-output-dir/ts/schemas.ts" "" "rust-output-dir={output-dir}/../from-the-output-dir/rust" "ts-output-dir={output-dir}/../from-the-output-dir/ts"
 
+# An operation the TypeScript writers cannot carry fails the emit; with skip-unsupported-operations it is left out, with a warning, and the others are written.
+mkdir -p "$work/mixed"
+cat >"$work/mixed/main.tsp" <<'TSP'
+import "@typespec/http";
+using Http;
+@service(#{ title: "Mixed" })
+namespace Mixed;
+model Pet { name: string }
+model Odd { @encode("unixTimestamp", int32) at: utcDateTime }
+@route("/pet") @get op getPet(): Pet;
+@route("/odd") @get op getOdd(): Odd;
+@route("/hook") @post op hook(): { @minValue(400) @maxValue(499) @statusCode status: int32 };
+TSP
+find "$work/mixed/ts" -type f -delete 2>/dev/null || true
+if bun x tsp compile "$work/mixed" --emit "$root" --output-dir "$work/mixed/out" --option "@martynovs/typespec-rust-api.ts-output-dir=$work/mixed/ts" >"$work/mixed.log" 2>&1; then
+  echo "FAIL skip-off: it compiled, expected a refusal"; failed=1
+else
+  echo "ok   skip-off (refused)"
+fi
+if ! bun x tsp compile "$work/mixed" --emit "$root" --output-dir "$work/mixed/out" --option "@martynovs/typespec-rust-api.ts-output-dir=$work/mixed/ts" --option "@martynovs/typespec-rust-api.skip-unsupported-operations=true" >"$work/mixed-skip.log" 2>&1; then
+  echo "FAIL skip-on: it did not compile"; tail -5 "$work/mixed-skip.log" | sed 's/^/    /'; failed=1
+elif ! grep -q "GET /odd is left out" "$work/mixed-skip.log" || ! grep -q "POST /hook is left out" "$work/mixed-skip.log"; then
+  echo "FAIL skip-on: the warnings do not name the two operations"; tail -8 "$work/mixed-skip.log" | sed 's/^/    /'; failed=1
+elif ! grep -q "export async function getPet" "$work/mixed/ts/client.ts" || grep -qE '\b(getOdd|hook)\b' "$work/mixed/ts/client.ts"; then
+  echo "FAIL skip-on: client.ts is not getPet alone"; failed=1
+else
+  echo "ok   skip-on (two operations left out, one written)"
+fi
+
 [ "$failed" = 0 ]
