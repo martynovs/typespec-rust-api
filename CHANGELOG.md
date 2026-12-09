@@ -1,6 +1,6 @@
 # Changes
 
-**Unreleased**
+**0.6.0**
 - **Breaking:** the files are written to `rust-output-dir` (the Rust files) and `ts-output-dir` (the TypeScript ones), each its own directory, and `emitter-output-dir` is not used: a `tspconfig.yaml` that had `emitter-output-dir: "{output-dir}/rust"` writes `rust-output-dir: "{output-dir}/rust"`, and an emit with neither is refused.
 - A TypeScript client: `ts-output-dir` writes `schemas.ts` (the wire types as zod 4 schemas, with their types), `client.ts` (a ky 2 client with a typed method for each operation, request and response checked against the schemas, the refusals the contract lists thrown as typed errors, files, forms and event streams), and the `utils.ts` it imports (the errors it throws, and what it writes requests and reads responses with). `rust-output-dir` says where the Rust files go; with `ts-output-dir` alone there are none. See [The TypeScript client](README.md#the-typescript-client).
 
