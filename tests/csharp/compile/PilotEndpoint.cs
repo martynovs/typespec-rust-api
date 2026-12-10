@@ -8,6 +8,18 @@ public sealed class PilotEndpoint : CreateActiveRateQuoteEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
 
+    // The contract's 400 has a body (a problem), which the endpoint cannot make: the application sends it.
+    protected override Task OnMissingParameterAsync(string location, string name, CancellationToken ct) => SendAnswerAsync(Problem($"The {location} {name} is required."));
+
+    private static CreateActiveRateQuoteResult Problem(string title) => new CreateActiveRateQuoteResult.BadRequest(new ActiveRateQuoteProblemDetailsHttpResponse
+    {
+        Type = "urn:test",
+        Title = title,
+        Status = 400,
+        Code = "http.400",
+        TraceId = "t",
+    });
+
     protected override Task<CreateActiveRateQuoteResult> AnswerAsync(CreateActiveRateQuoteRequest request, CancellationToken ct) =>
         Task.FromResult<CreateActiveRateQuoteResult>(request.Body is null
             ? new CreateActiveRateQuoteResult.BadRequest(new ActiveRateQuoteProblemDetailsHttpResponse

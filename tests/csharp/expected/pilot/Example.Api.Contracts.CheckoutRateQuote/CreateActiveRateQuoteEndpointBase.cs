@@ -48,6 +48,7 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
                         ["application/json"] = new global::Microsoft.OpenApi.OpenApiMediaType { Schema = await context.GetOrCreateSchemaAsync(typeof(global::Example.Api.Contracts.CheckoutRateQuote.CreateActiveRateQuoteBody), null, ct) },
                     },
                 };
+                EnsureResponse(operation, "400").Description += " A request that lacks a required query parameter or header is rejected with HTTP 400.";
                 operation.Extensions ??= new global::System.Collections.Generic.Dictionary<string, global::Microsoft.OpenApi.IOpenApiExtension>();
                 operation.Extensions["x-error-codes"] = new global::Microsoft.OpenApi.JsonNodeExtension(global::System.Text.Json.Nodes.JsonNode.Parse("[\"auth.csrf_invalid\",\"http.400\",\"checkout_link_unavailable\",\"idempotency.conflict\",\"invoice_not_collecting\",\"payment_option_unavailable\",\"checkout.customer_unavailable\",\"rate_unavailable\",\"payment_destination_timeout\",\"payment_destination_unavailable\",\"payment_destination_unknown\",\"http.415\"]")!);
             });
@@ -68,8 +69,17 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
 
     public sealed override async global::System.Threading.Tasks.Task HandleAsync(CreateActiveRateQuoteRequest request, global::System.Threading.CancellationToken ct)
     {
+        if (request.IdempotencyKey is null)
+        {
+            await OnMissingParameterAsync("header", "Idempotency-Key", ct);
+            return;
+        }
+
         await SendAnswerAsync(await AnswerAsync(request, ct));
     }
+
+    /// <summary>Rejects a request that lacks a query parameter or a header the contract requires (<paramref name="location"/> is <c>query</c> or <c>header</c>). The 400 of the contract has a body: send it with <c>SendAnswerAsync</c>.</summary>
+    protected abstract global::System.Threading.Tasks.Task OnMissingParameterAsync(string location, string name, global::System.Threading.CancellationToken ct);
 
     /// <summary>Writes an answer of the contract: its status, its content type and its body. For an answer made outside the handler (a failed validation).</summary>
     protected global::System.Threading.Tasks.Task SendAnswerAsync(CreateActiveRateQuoteResult result)
@@ -88,5 +98,19 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
 
         parameter.Required = required;
         parameter.Schema = schema;
+    }
+
+    private static global::Microsoft.OpenApi.OpenApiResponse EnsureResponse(global::Microsoft.OpenApi.OpenApiOperation operation, string key)
+    {
+        operation.Responses ??= new global::Microsoft.OpenApi.OpenApiResponses();
+        if (operation.Responses.TryGetValue(key, out var found) && found is global::Microsoft.OpenApi.OpenApiResponse existing)
+        {
+            return existing;
+        }
+
+        var reason = int.TryParse(key, out var status) ? global::Microsoft.AspNetCore.WebUtilities.ReasonPhrases.GetReasonPhrase(status) : string.Empty;
+        var response = new global::Microsoft.OpenApi.OpenApiResponse { Description = reason.Length == 0 ? $"HTTP {key}" : reason };
+        operation.Responses[key] = response;
+        return response;
     }
 }

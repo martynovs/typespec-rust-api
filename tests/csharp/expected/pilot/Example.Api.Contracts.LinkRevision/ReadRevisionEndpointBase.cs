@@ -23,11 +23,17 @@ public abstract class ReadRevisionEndpointBase : global::FastEndpoints.Endpoint<
             builder
                 .WithName(OperationName)
                 .Produces<global::Example.Contracts.Common.PublicCheckoutRevisionHttpResponse>(200)
+                .Produces<global::Example.Api.Contracts.LinkRevision.TooManyRequests>(429, "application/problem+json")
                 ;
             builder.AddOpenApiOperationTransformer(async (operation, context, ct) =>
             {
                 operation.Parameters ??= [];
                 SetParameter(operation, "publicId", global::Microsoft.OpenApi.ParameterLocation.Path, true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String });
+                SetResponseHeader(operation, "Cache-Control", true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, Enum = [global::System.Text.Json.Nodes.JsonValue.Create("no-store")!] }, "200");
+                SetResponseHeader(operation, "X-Request-Id", true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String }, "200");
+                SetResponseHeader(operation, "X-Hits", false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Integer, Format = "int32" }, "200");
+                SetResponseHeader(operation, "X-Tags", false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Array, Items = new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String } }, "200");
+                SetResponseHeader(operation, "Retry-After", true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Integer, Format = "int32" }, "429");
                 await global::System.Threading.Tasks.Task.CompletedTask;
             });
             ConfigureDescription(builder);
@@ -67,5 +73,15 @@ public abstract class ReadRevisionEndpointBase : global::FastEndpoints.Endpoint<
 
         parameter.Required = required;
         parameter.Schema = schema;
+    }
+
+    private static void SetResponseHeader(global::Microsoft.OpenApi.OpenApiOperation operation, string name, bool required, global::Microsoft.OpenApi.OpenApiSchema schema, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            var response = (global::Microsoft.OpenApi.OpenApiResponse)operation.Responses![key];
+            response.Headers ??= new global::System.Collections.Generic.Dictionary<string, global::Microsoft.OpenApi.IOpenApiHeader>();
+            response.Headers[name] = new global::Microsoft.OpenApi.OpenApiHeader { Required = required, Schema = schema };
+        }
     }
 }

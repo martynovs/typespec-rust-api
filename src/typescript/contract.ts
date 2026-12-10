@@ -97,7 +97,7 @@ export interface Op {
   answers: Answer[];
   /** Each status the contract lists as a refusal (400 and up), with its body. */
   /** `more` holds the other types of the JSON bodies a status is listed with (`application/problem+json` and `application/json`): the body is read as any of them. */
-  refusals: { status: number; end?: number; headerCount?: number; type?: Type; target?: Type; media: string; more?: { type: Type; target: Type }[] }[];
+  refusals: { status: number; end?: number; type?: Type; target?: Type; media: string; more?: { type: Type; target: Type }[] }[];
   events?: Events;
 }
 
@@ -106,7 +106,7 @@ const sameType = (a?: Type, b?: Type) =>
   a === b || (!!a && !!b && a.kind === b.kind && "name" in a && "name" in b && !!a.name && a.name === b.name && (a as any).namespace === (b as any).namespace && !(a as any).templateMapper);
 
 /** Whether a response body is bytes: `bytes`, a file, or a string the contract says is `binary`. */
-function binaryBody(program: Program, body: any): boolean {
+export function binaryBody(program: Program, body: any): boolean {
   if (body.bodyKind === "file") return !body.isText;
   if (body.bodyKind !== "single") return false;
   if (standardScalar(body.type) === "bytes") return true;
@@ -129,7 +129,7 @@ function checkHeaderDates(where: string, type: Type, repeated: boolean) {
  * Whether a property that states a parameter or a header says nothing of its encoding that is not already so. A date in a header is an
  * HTTP date (RFC 9110) by default, which is what `@encode("rfc7231")` says; any other encoding would make the wire type differ from the schema.
  */
-function encodeIsTheHeaders(program: Program, property: ModelProperty, header: boolean): boolean {
+export function encodeIsTheHeaders(program: Program, property: ModelProperty, header: boolean): boolean {
   const encode = getEncode(program, property);
   return !encode || (header && encode.encoding === "rfc7231" && DATES.includes(standardScalar(property.type) ?? ""));
 }
@@ -201,18 +201,14 @@ export function textIsString(t: Type): boolean {
 }
 
 /** The name of an operation: its id, or `Container_operation` as `@typespec/openapi3` names it. */
-function operationIdOf(program: Program, service: Namespace, op: HttpOperation): string {
+export function operationIdOf(program: Program, service: Namespace, op: HttpOperation): string {
   const container = op.operation.interface ?? op.operation.namespace;
   const plain = !container || container === service || !container.name;
   return getOperationId(program, op.operation) ?? (plain ? op.operation.name : `${container.name}_${op.operation.name}`);
 }
 
-export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Type) => string | undefined, problems: string[], service: Namespace, op: HttpOperation): Op {
-  const operationId = operationIdOf(program, service, op);
+export function readParameters(program: Program, op: HttpOperation, client = true): Pick<Op, "params" | "fixed"> {
   const route = `${op.verb.toUpperCase()} ${op.path}`;
-  const method = camel(operationId);
-  // The operation is a function (and a method) of that name: a reserved word cannot be one.
-  if (/^(constructor|prototype|api)$/.test(method)) throw new Refusal(`${route}: the operation ${operationId} is named ${method}, which the client uses: rename it in the contract`);
   const segments = op.path.split("/");
   for (const s of segments) {
     if (s.includes("{") && !/^\{[^{}]+\}$/.test(s)) throw new Refusal(`${route}: only whole-segment path parameters are generated, not ${s}`);
@@ -237,8 +233,8 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
     if (p.type === "header") checkHeaderDates(`${route}: the header ${p.name}`, elementType(p.param.type), repeated);
     if (p.type === "cookie" && repeated) throw new Refusal(`${route}: the cookie ${p.name} is an array, which is not generated: a cookie holds one value`);
     if (repeated && p.type === "path") throw new Refusal(`${route}: the path parameter ${p.name} is an array, which is not generated`);
-    if (!textual(elementType(p.param.type))) throw new Refusal(`${route}: the ${p.type} parameter ${p.name} is not text, a number, a boolean, an enum or a list of them, which is all a parameter can be written as`);
-    const field = camel(p.param.name);
+    if (client && !textual(elementType(p.param.type))) throw new Refusal(`${route}: the ${p.type} parameter ${p.name} is not text, a number, a boolean, an enum or a list of them, which is all a parameter can be written as`);
+    const field = client ? camel(p.param.name) : p.param.name;
     if (fields.has(field)) throw new Refusal(`${route}: two parameters are both the property ${field}: rename one in the contract`);
     if (field === "body") throw new Refusal(`${route}: parameter ${p.name} collides with the body of the request`);
     fields.add(field);
@@ -247,6 +243,16 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
       repeated, explode: p.type === "query" ? !!(p as any).explode : false, description: getDoc(program, p.param),
     }];
   });
+  return { params, fixed };
+}
+
+export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Type) => string | undefined, problems: string[], service: Namespace, op: HttpOperation): Op {
+  const operationId = operationIdOf(program, service, op);
+  const route = `${op.verb.toUpperCase()} ${op.path}`;
+  const method = camel(operationId);
+  // The operation is a function (and a method) of that name: a reserved word cannot be one.
+  if (/^(constructor|prototype|api)$/.test(method)) throw new Refusal(`${route}: the operation ${operationId} is named ${method}, which the client uses: rename it in the contract`);
+  const { params, fixed } = readParameters(program, op);
 
   const answers: Answer[] = [];
   const refusals: Op["refusals"] = [];
@@ -265,8 +271,6 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
     for (const c of bodies) {
       const headerFields = new Set<string>();
       // The headers of a refusal are not given to the caller (a refusal is its status and its body), so they are not read, and not checked.
-      // (How many a refusal declares is known, for a writer that cannot say them; they are not read.)
-      const refusalHeaders = status >= 400 ? Object.keys((c.headers ?? {}) as object).length : 0;
       const headers: Header[] = Object.entries(status >= 400 ? {} : ((c.headers ?? {}) as Record<string, any>)).map(([name, h]) => {
         if (!encodeIsTheHeaders(program, h, true)) throw new Refusal(`${route} ${status}: @encode on the response header ${name} is not generated: the wire type would differ from the type of the schema`);
         const field = camel(h.name ?? name);
@@ -281,7 +285,7 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
         if (status >= 400) {
           const first = refusals.find((x) => x.status === status && x.end === end);
           if (first && first.media !== "") throw new Refusal(`${route}: the refusal ${status} has more than one body (${first.media}, none): the client reads a status as one`);
-          if (!first) refusals.push({ status, ...range, headerCount: refusalHeaders, media: "" });
+          if (!first) refusals.push({ status, ...range, media: "" });
         } else {
           const first = answers.find((a) => a.status === status && a.end === end);
           if (first && first.media !== "") throw new Refusal(`${route}: more than one shape for the status ${status} (a body, and none): the client reads a status as one`);
@@ -333,7 +337,7 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
         if (loose) problems.push(`${route} ${status}: the response carries an untyped value (${loose})`);
       }
       if (status >= 400) {
-        const own = { status, ...range, headerCount: refusalHeaders, type: media === "text/event-stream" ? undefined : type, target: (c.body.property as Type | undefined) ?? type, media: media === "text/event-stream" ? "" : media };
+        const own = { status, ...range, type: media === "text/event-stream" ? undefined : type, target: (c.body.property as Type | undefined) ?? type, media: media === "text/event-stream" ? "" : media };
         const first = refusals.find((x) => x.status === status && x.end === end);
         // The client reads a status as one body. Bodies that are all JSON (`application/problem+json` and `application/json`) are read as any of their types; a body of another kind is not.
         if (first && !(first.media === own.media && (first.type === own.type || sameType(first.type, own.type)))) {
@@ -372,8 +376,7 @@ export function readOp(program: Program, allowUntyped: boolean, untyped: (t: Typ
 }
 
 /** What a request body is: JSON of a type, bytes, or a form of parts. */
-function readBody(body: any, route: string): Body {
-  const media: string[] = mediaTypes(body);
+export function readBody(body: any, route: string, media: string[] = mediaTypes(body)): Body {
   const optional = !!body.property?.optional;
   if (body.bodyKind === "multipart") {
     if (optional) throw new Refusal(`${route}: a multipart body is required: a form is not left out`);

@@ -61,7 +61,7 @@ export interface EmitterOptions {
   "max-query-pairs"?: number;
   /** `forbid` (default) fails the emit for a response with no named shape; `allow` types it `serde_json::Value`. */
   "untyped-responses"?: "forbid" | "allow";
-  /** With `ts-output-dir`: leave out each operation the TypeScript writers cannot carry (a warning names it and says why) instead of failing the emit. Default `false`. */
+  /** With `ts-output-dir` or `cs-output-dir`: leave out each operation the TypeScript or C# writers cannot carry (a warning names it and says why) instead of failing the emit. Default `false`. */
   "skip-unsupported-operations"?: boolean;
   /** `derived` (default): the document utoipa's derives write. `typespec`: schemas written by hand to match `@typespec/openapi3` exactly. `none`: no document, and the generated code does not use utoipa. */
   document?: "derived" | "typespec" | "none";
@@ -144,7 +144,7 @@ export const options: JSONSchemaType<EmitterOptions> = {
     "type-map": typeMapSchema as never,
     "extension-expr": extensionExprSchema as never,
     "untyped-responses": { type: "string", enum: ["forbid", "allow"], nullable: true, description: "Whether a response may carry an untyped value.", default: "forbid" },
-    "skip-unsupported-operations": { type: "boolean", nullable: true, description: "With ts-output-dir: leave out each operation the TypeScript writers cannot carry (a warning names it) instead of failing the emit.", default: false },
+    "skip-unsupported-operations": { type: "boolean", nullable: true, description: "With ts-output-dir or cs-output-dir: leave out each operation the TypeScript or C# writers cannot carry (a warning names it) instead of failing the emit.", default: false },
   },
   required: [],
 };

@@ -12,3 +12,7 @@ tests/typescript/generated
 tests/csharp/generated
 tests/csharp/compile/bin
 tests/csharp/compile/obj
+tests/csharp/roundtrip/bin
+tests/csharp/roundtrip/obj
+tests/csharp/wire/bin
+tests/csharp/wire/obj

@@ -59,7 +59,11 @@ export async function $onEmit(context: EmitContext<EmitterOptions>) {
   try {
     if (config.rust) rust = await rustFiles();
     if (config.typescript) ({ files: typescript, skipped } = generateTypeScript(program, config, services, utilsModule));
-    if (config.csharp) csharp = generateCSharp(program, config, services);
+    if (config.csharp) {
+      const written = generateCSharp(program, config, services);
+      csharp = written.files;
+      skipped = [...skipped, ...written.skipped];
+    }
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return refuse(error.message);

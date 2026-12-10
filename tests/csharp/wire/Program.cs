@@ -1,0 +1,604 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using FastEndpoints;
+using Synthetic.Widgets;
+
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+
+static void Reject<TException>(Action action) where TException : Exception
+{
+    try { action(); }
+    catch (TException) { return; }
+    throw new InvalidOperationException($"Expected {typeof(TException).Name}");
+}
+
+var strict = new JsonSerializerOptions();
+var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+const string create = """{"sprig_id":"a","seed":"b","next":{"sprig_id":"c","seed":"d"}}""";
+const string read = """{"sprig_id":"a","observed":"b","next":{"sprig_id":"c","observed":"d"}}""";
+Check(typeof(ExchangeRequest).GetProperty("Body")!.PropertyType == typeof(GroveCreate), "request uses Create, including nested union");
+Check(typeof(SaveInput).GetProperty("Body")!.PropertyType == typeof(SaveRequestCreate) && typeof(SaveRequest).GetProperty("Id") is not null,
+    "SaveRequest is reserved for the read model, not the request DTO");
+Check(typeof(PreviewInput2).GetProperty("PreviewInput") is not null && typeof(PreviewRequest).GetProperty("Rendered") is not null,
+    "the request allocation reserves both the contract model and its own member");
+Check(typeof(FilterInput).GetProperty("FilterRequest") is not null, "default request name cannot be a member of its own DTO");
+Check(typeof(StableExchangeRequest).GetProperty("Body")!.PropertyType == typeof(StableGrove), "shape-equivalent request reuses the response model and union");
+Check(JsonSerializer.Deserialize<SlotChoice>("""{"slot":"123"}""", web) is SlotChoice.Text { Value.Slot: "123" } &&
+    JsonSerializer.Deserialize<SlotChoice>("""{"slot":123}""", web) is SlotChoice.Number { Value.Slot: 123 }, "a quoted number selects the text case only");
+Check(JsonSerializer.Deserialize<NumericSlot>("""{"slot":"123"}""", web)?.Slot == 123, "standalone numeric model keeps Web coercion");
+Reject<JsonException>(() => JsonSerializer.Deserialize<GroveCreate>("""{"branch":null,"nullableGauge":null}""", strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<GroveCreate>("""{"branch":{"length":2},"nullableGauge":null,"gauged":null}""", strict));
+Check(JsonSerializer.Deserialize<GroveCreate>("""{"branch":{"length":2},"nullableGauge":null}""", strict) is { Branch: BranchCreate.Twig, NullableGauge: null, Gauged: null },
+    "an explicitly nullable union may be null and an optional non-nullable union may be omitted");
+Reject<JsonException>(() => JsonSerializer.Deserialize<GroveCreate>("""{"branch":{"length":2},"nullableGauge":null,"branches":[null]}""", strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<GroveCreate>("""{"branch":{"length":2},"nullableGauge":null,"branchByName":{"x":null}}""", strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<GroveCreate>("""{"branch":{"length":2},"nullableGauge":null,"nested":{"x":[null]}}""", strict));
+var nullableItems = JsonSerializer.Deserialize<GroveCreate>("""{"branch":{"length":2},"nullableGauge":null,"nullableBranches":[null],"nullableBranchByName":{"x":null},"nullableNested":{"x":[null],"y":null}}""", strict)!;
+Check(nullableItems.NullableBranches is [null] && nullableItems.NullableBranchByName is { Count: 1 } map && map["x"] is null &&
+    nullableItems.NullableNested is { Count: 2 } nested && nested["x"] is [null] && nested["y"] is null,
+    "nullable union collection entries survive at any depth");
+var changeable = new BranchCreate[] { new BranchCreate.Twig(new Twig { Length = 2 }) };
+var groveWithList = new GroveCreate { Branch = changeable[0], NullableGauge = null, Branches = changeable };
+changeable[0] = null!;
+Reject<JsonException>(() => JsonSerializer.Serialize(groveWithList, strict));
+Reject<JsonException>(() => new BranchesResult.Ok([null!]).ToHttpResult());
+Reject<JsonException>(() => JsonSerializer.Deserialize<BranchBundle>("""{"kind":"list","value":[null]}""", strict));
+Check(JsonSerializer.Deserialize<BranchBundle>("""{"kind":"map","value":{"x":null}}""", strict) is BranchBundle.Map { Value: var boxedMap } && boxedMap["x"] is null,
+    "boxed collection payloads honor the element nullability of their case");
+Check(JsonSerializer.Deserialize<BranchCreate>(create, strict) is BranchCreate.Sprig { Value.Next: BranchCreate.Sprig { Value.Seed: "d" } }, "recursive Create union");
+Check(JsonSerializer.Deserialize<Branch>(read, strict) is Branch.Sprig { Value.Next: Branch.Sprig { Value.Observed: "d" } }, "recursive Read union");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>(create, strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<BranchCreate>(read, strict));
+Check(JsonSerializer.Deserialize<SchemaGroveCreate>($$"""{"branch":{{create}}}""", strict)?.Branch is SchemaBranchCreate.Sprig, "extension union uses Create");
+Check(JsonSerializer.Deserialize<SchemaGrove>($$"""{"branch":{{read}}}""", strict)?.Branch is SchemaBranch.Sprig, "extension union uses Read");
+Reject<JsonException>(() => JsonSerializer.Deserialize<SchemaBranch>(create, strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>("""{"length":1,"extra":2}""", strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>("""{"length":1,"sprig_id":"a","observed":"b"}""", strict));
+Check(JsonSerializer.Deserialize<Twig>("""{"length":1,"extra":2}""", strict)?.Length == 1, "standalone model remains open");
+Check(JsonSerializer.Deserialize<Branch>("""{"SPRIG_ID":"a","OBSERVED":"b"}""", web) is Branch.Sprig, "case-insensitive option and encoded name");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>("""{"SPRIG_ID":"a","OBSERVED":"b"}""", strict));
+Check(JsonSerializer.Deserialize<Stamp>("""{"STAMP_ID":"north"}""", web) is Stamp.Value2, "case named value is disambiguated and the encoded literal is matched");
+Check(JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"south"}""", strict) is Stamp.Equals2, "extension scalar constant selects the second case");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"South"}""", strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"north","extra":1}""", strict));
+Check(JsonSerializer.Deserialize<MappedStamp>("""{"mode":"value","length":1}""", strict) is MappedStamp.Value2, "extension ref cases reserve Value");
+Check(JsonSerializer.Deserialize<InlineStamp>("""{"mode":"equals","total":1}""", strict) is InlineStamp.Equals2, "extension inline cases reserve generated record members");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Gauge>("""{"tag":"count"}""", strict));
+Check(JsonSerializer.Deserialize<GaugeOrEmpty>("""{"tag":"empty","amount":null}""", strict) is GaugeOrEmpty.Empty { Value: null }, "a present null payload is distinct from a missing payload");
+Reject<JsonException>(() => JsonSerializer.Deserialize<GaugeOrEmpty>("""{"tag":"empty","amount":1}""", strict));
+Check(JsonSerializer.Deserialize<Mixed>("""{"tag":"count","amount":8}""", strict) is Mixed.Gauge { Value: Gauge.Count { Value: 8 } }, "a tagged union stays boxed inside an untagged union");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Mixed>("""{"tag":"count","amount":"8"}""", web));
+Check(JsonSerializer.Deserialize<Gauge>("""{"tag":"count","amount":"8"}""", web) is Gauge.Count { Value: 8 }, "an independently selected tagged case keeps Web coercion");
+Check(JsonSerializer.Deserialize<Direction>("\"north\"", strict) is Direction.North && JsonSerializer.Deserialize<Direction>("\"south\"", strict) is Direction.South, "direct extension constants also select the case");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Direction>("\"other\"", strict));
+
+Check(JsonSerializer.Deserialize<CodeChoice>("""{"code":1}""", web) is CodeChoice.First &&
+    JsonSerializer.Deserialize<CodeChoice>("""{"code":2}""", web) is CodeChoice.Second, "number literals disambiguate same-shaped cases");
+Reject<JsonException>(() => JsonSerializer.Deserialize<CodeChoice>("""{"code":"1"}""", web));
+Reject<JsonException>(() => JsonSerializer.Deserialize<CodeChoice>("""{"code":3}""", web));
+Reject<JsonException>(() => JsonSerializer.Deserialize<FirstCode>("""{"code":1.00000000000000001}""", web));
+Check(JsonSerializer.Deserialize<FlagChoice>("""{"flag":true}""", web) is FlagChoice.Enabled &&
+    JsonSerializer.Deserialize<FlagChoice>("""{"flag":false}""", web) is FlagChoice.Disabled, "boolean literals disambiguate same-shaped cases");
+Check(JsonSerializer.Deserialize<MarkerChoice>("""{"marker":null}""", web) is MarkerChoice.None &&
+    JsonSerializer.Deserialize<MarkerChoice>("""{"marker":"x"}""", web) is MarkerChoice.Text, "null-only property does not match non-null inputs");
+Reject<JsonException>(() => JsonSerializer.Deserialize<NullMarker>("""{"marker":42}""", web));
+Reject<JsonException>(() => _ = new NullMarker { Marker = 42 });
+Reject<ArgumentException>(() => new NothingResult.Ok(42).ToHttpResult());
+Check(JsonSerializer.Deserialize<TinyChoice>("{}", web) is TinyChoice.Empty &&
+    JsonSerializer.Deserialize<TinyChoice>("""{"count":3}""", web) is TinyChoice.Full, "empty inline case matches only an empty object");
+Reject<JsonException>(() => JsonSerializer.Deserialize<TinyChoice>("""{"extra":3}""", web));
+
+Reject<ArgumentOutOfRangeException>(() => new RangesResult.Status4xx(201, new Fault { Message = "no" }, "invalid").ToHttpResult());
+Reject<ArgumentOutOfRangeException>(() => new RangesResult.Status4xx(410, new Fault { Message = "no" }, "invalid").ToHttpResult());
+Reject<ArgumentOutOfRangeException>(() => new RangesResult.Status410To419(413, new Fault { Message = "no" }, "invalid").ToHttpResult());
+Reject<ArgumentException>(() => new BitsResult.Ok([], "x", "y", "video/mp4").ToHttpResult());
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.WebHost.UseUrls("http://127.0.0.1:0");
+builder.Services.AddFastEndpoints();
+builder.Services.AddOpenApi(Synthetic.ContractsOpenApi.Configure);
+await using var app = builder.Build();
+app.MapOpenApi();
+app.UseFastEndpoints();
+await app.StartAsync();
+using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+async Task<HttpResponseMessage> Media(string form, params string[] mode)
+{
+    using var request = new HttpRequestMessage(HttpMethod.Get, "/media?form=" + form);
+    if (mode.Length > 0) request.Headers.Add("X-Widget-Mode", mode);
+    return await client.SendAsync(request);
+}
+
+async Task<HttpStatusCode> LiteralHeaders(string? count, string? ready)
+{
+    using var request = new HttpRequestMessage(HttpMethod.Get, "/fixed-primitives");
+    if (count is not null) request.Headers.Add("X-Count", count);
+    if (ready is not null) request.Headers.Add("X-Ready", ready);
+    using var response = await client.SendAsync(request);
+    return response.StatusCode;
+}
+Check(await LiteralHeaders("7e0", "TRUE") == HttpStatusCode.NoContent && await LiteralHeaders("8", "true") == HttpStatusCode.BadRequest &&
+    await LiteralHeaders("7", "false") == HttpStatusCode.BadRequest && await LiteralHeaders("\"7\"", "true") == HttpStatusCode.BadRequest &&
+    await LiteralHeaders(null, "true") == HttpStatusCode.BadRequest && await LiteralHeaders("7", null) == HttpStatusCode.BadRequest,
+    "fixed number and boolean headers check the wire literals, including missing values");
+using var saved = await client.PostAsync("/save", new StringContent("""{"name":"example"}""", Encoding.UTF8, "application/json"));
+Check(saved.StatusCode == HttpStatusCode.OK && await saved.Content.ReadAsStringAsync() == """{"id":"assigned","name":"example"}""", "SaveInput binds Create and sends the distinct read model");
+using var slotted = await client.PostAsync("/slots", new StringContent("""{"choice":{"slot":"123"},"standalone":{"slot":"123"}}""", Encoding.UTF8, "application/json"));
+Check(slotted.StatusCode == HttpStatusCode.OK && await slotted.Content.ReadAsStringAsync() == """{"choice":{"slot":"123"},"standalone":{"slot":123}}""",
+    "HTTP binder uses strict union selection and still accepts a quoted number in the standalone model");
+using var branches = await client.PostAsync("/branches", new StringContent("""[{"length":2}]""", Encoding.UTF8, "application/json"));
+using var badBranches = await client.PostAsync("/branches", new StringContent("[null]", Encoding.UTF8, "application/json"));
+using var badMap = await client.PostAsync("/branch-map", new StringContent("""{"x":null}""", Encoding.UTF8, "application/json"));
+using var nullableMap = await client.PostAsync("/nullable-branch-map", new StringContent("""{"x":null}""", Encoding.UTF8, "application/json"));
+Check(branches.StatusCode == HttpStatusCode.OK && await branches.Content.ReadAsStringAsync() == """[{"length":2}]""" &&
+    badBranches.StatusCode == HttpStatusCode.BadRequest && badMap.StatusCode == HttpStatusCode.BadRequest && nullableMap.StatusCode == HttpStatusCode.OK && await nullableMap.Content.ReadAsStringAsync() == """{"x":null}""",
+    "top-level union collection bodies enforce their own element nullability");
+
+using var missing = await Media("json");
+using var wrong = await Media("json", "Sample");
+using var duplicated = await Media("json", "sample", "sample");
+Check(new[] { missing, wrong, duplicated }.All(r => r.StatusCode == HttpStatusCode.BadRequest), "fixed literal header rejects missing, wrong, and repeated values");
+using var json = await Media("json", "sample");
+Check(json.StatusCode == HttpStatusCode.OK && await json.Content.ReadAsStringAsync() == """{"count":3}""", "JSON success response");
+Check(json.Headers.GetValues("X-JSON").Single() == "a\"b\\c<&" && !json.Headers.Contains("X-Text"), "enum header uses the literal wire value, not JSON escaping");
+using var text = await Media("text", "sample");
+Check(text.StatusCode == HttpStatusCode.OK && text.Content.Headers.ContentType?.MediaType == "text/plain" && await text.Content.ReadAsStringAsync() == "three" && text.Headers.GetValues("X-Text").Single() == "text", "text success with its own header");
+using var problem = await Media("problem", "sample");
+Check(problem.StatusCode == HttpStatusCode.Conflict && problem.Content.Headers.ContentType?.MediaType == "application/problem+json" && await problem.Content.ReadAsStringAsync() == """{"message":"problem"}""" && problem.Headers.Contains("X-Problem") && !problem.Headers.Contains("X-Other"), "first refusal body and headers");
+using var other = await Media("other", "sample");
+Check(other.StatusCode == HttpStatusCode.Conflict && other.Content.Headers.ContentType?.MediaType == "application/json" && await other.Content.ReadAsStringAsync() == """{"count":4}""" && other.Headers.Contains("X-Other") && !other.Headers.Contains("X-Problem"), "later refusal body and headers");
+using var nullable = await client.GetAsync("/maybe");
+var nullableText = await nullable.Content.ReadAsStringAsync();
+Check(nullable.StatusCode == HttpStatusCode.OK && nullable.Content.Headers.ContentType?.MediaType == "application/vnd.widget+json" && nullableText == "null", $"nullable response is the JSON literal null ({nullable.StatusCode}, {nullable.Content.Headers.ContentType}, {nullableText})");
+Check(await client.GetStringAsync("/number") == "null", "nullable value type response is the JSON literal null");
+using var partial = await client.GetAsync("/ranges?code=410");
+using var exact = await client.GetAsync("/ranges?code=413");
+using var range = await client.GetAsync("/ranges?code=499");
+Check((int)partial.StatusCode == 410 && partial.Headers.Contains("X-Partial") && !partial.Headers.Contains("X-First"), "partial range response");
+Check((int)exact.StatusCode == 413 && exact.Headers.Contains("X-Exact") && !exact.Headers.Contains("X-Partial"), "exact response wins");
+Check((int)range.StatusCode == 499 && range.Headers.Contains("X-First"), "full range response");
+using var bits = await client.GetAsync("/bits");
+Check((await bits.Content.ReadAsByteArrayAsync()).SequenceEqual(new byte[] { 1, 2, 3 }) && bits.Headers.Contains("X-Body") && bits.Headers.Contains("X-Content-Type") && bits.Content.Headers.ContentType?.MediaType == "image/png", "binary response and colliding header members");
+using var ingestBody = new StringContent("""{"count":2}""", Encoding.UTF8, "Application/Vnd.Widget+Json");
+using var goodIngest = await client.PostAsync("/ingest", ingestBody);
+using var badIngest = await client.PostAsync("/ingest", new StringContent("""{"count":2}""", Encoding.UTF8, "application/json"));
+Check(goodIngest.StatusCode == HttpStatusCode.NoContent && badIngest.StatusCode == HttpStatusCode.BadRequest, "fixed Content-Type accepts case differences and a legal charset parameter");
+
+using var parcelRequest = new HttpRequestMessage(HttpMethod.Post, "/parcel")
+{
+    Content = new StringContent("""{"message":"a parcel","parcelKey":"not-transport"}""", Encoding.UTF8, "application/json"),
+};
+parcelRequest.Headers.Add("X-Parcel", "transport-only");
+using var parcel = await client.SendAsync(parcelRequest);
+Check(parcel.StatusCode == HttpStatusCode.OK && parcel.Headers.GetValues("X-Parcel").Single() == "transport-only" &&
+    await parcel.Content.ReadAsStringAsync() == """{"message":"a parcel"}""", "bodyRoot projects headers out of request and response JSON");
+
+using var patched = await client.PatchAsync("/patch-parcel", new StringContent("""{"name":"new","part":{}}""", Encoding.UTF8, "application/json"));
+using var missingItem = await client.PatchAsync("/patch-parcel", new StringContent("""{"parts":[{}]}""", Encoding.UTF8, "application/json"));
+using var replaced = await client.PatchAsync("/replace-parcel", new StringContent("""{"name":"new"}""", Encoding.UTF8, "application/json"));
+Check(patched.StatusCode == HttpStatusCode.NoContent && missingItem.StatusCode == HttpStatusCode.BadRequest && replaced.StatusCode == HttpStatusCode.BadRequest,
+    "PATCH optionality applies to nested objects, not collection items or an opt-out PATCH");
+
+using var partialBytes = await client.GetAsync("/partial-bytes");
+Check(partialBytes.StatusCode == HttpStatusCode.PartialContent && (await partialBytes.Content.ReadAsByteArrayAsync()).SequenceEqual(new byte[] { 4, 5 }) &&
+    partialBytes.Content.Headers.ContentRange?.ToString() == "bytes 0-1/4", "non-200 binary result sends its declared status, body, and range header");
+Check(partialBytes.Headers.GetValues("Set-Cookie").SequenceEqual(["a=1; Path=/", "b=2; Expires=Wed, 21 Oct 2037 07:28:00 GMT"]), "Set-Cookie fields are not comma-joined");
+Check(await client.GetStringAsync("/nothing") == "null", "a null-only response sends JSON null");
+using var one = await client.PostAsync("/one", new StringContent("1", Encoding.UTF8, "application/json"));
+using var quotedOne = await client.PostAsync("/one", new StringContent("\"1\"", Encoding.UTF8, "application/json"));
+Check(one.StatusCode == HttpStatusCode.OK && await one.Content.ReadAsStringAsync() == "1" && quotedOne.StatusCode == HttpStatusCode.BadRequest,
+    "literal request checks raw JSON without coercing a quoted number");
+
+using var goodGauge = await client.PostAsync("/gauge", new StringContent("""{"tag":"count","amount":4}""", Encoding.UTF8, "application/json"));
+var gaugeJson = await goodGauge.Content.ReadAsStringAsync();
+Check(goodGauge.StatusCode == HttpStatusCode.OK && goodGauge.Content.Headers.ContentType?.MediaType == "application/json" &&
+    gaugeJson == """{"tag":"count","amount":4}""", $"implicit scalar union media are JSON on the wire ({goodGauge.StatusCode}, {goodGauge.Content.Headers.ContentType}, {gaugeJson})");
+using var badGauge = await client.PostAsync("/gauge", new StringContent("""{"tag":"count"}""", Encoding.UTF8, "application/json"));
+Check(badGauge.StatusCode == HttpStatusCode.BadRequest, "missing boxed payload yields a client error");
+
+// A query parameter and a header the contract requires are checked before the handler; a header of one literal is the handler's to send or to leave out.
+using var needsOk = new HttpRequestMessage(HttpMethod.Get, "/needs?q=a");
+needsOk.Headers.Add("X-Needed", "v");
+using var needsOkResponse = await client.SendAsync(needsOk);
+Check(needsOkResponse.StatusCode == HttpStatusCode.OK && needsOkResponse.Headers.TryGetValues("X-Opt", out var sentOpt) && sentOpt.Single() == "yes",
+    "a request with what the contract requires is answered, and the literal header the handler gave is sent");
+using var needsLeftOut = new HttpRequestMessage(HttpMethod.Get, "/needs?q=left-out");
+needsLeftOut.Headers.Add("X-Needed", "v");
+using var needsLeftOutResponse = await client.SendAsync(needsLeftOut);
+Check(needsLeftOutResponse.StatusCode == HttpStatusCode.OK && !needsLeftOutResponse.Headers.Contains("X-Opt"), "an optional literal header the handler leaves out is not sent");
+using var needsNoQuery = new HttpRequestMessage(HttpMethod.Get, "/needs");
+needsNoQuery.Headers.Add("X-Needed", "v");
+using var needsNoQueryResponse = await client.SendAsync(needsNoQuery);
+Check(needsNoQueryResponse.StatusCode == HttpStatusCode.BadRequest, "a missing required query parameter is a 400 before the handler");
+using var needsNoHeaderResponse = await client.GetAsync("/needs?q=a");
+Check(needsNoHeaderResponse.StatusCode == HttpStatusCode.BadRequest, "a missing required header is a 400 before the handler");
+Reject<ArgumentException>(() => new NeedsResult.Ok(new Reading { N = 1 }, "no").ToHttpResult());
+Check(new NeedsResult.Ok(new Reading { N = 1 }, "yes").ToHttpResult() is not null && new NeedsResult.Ok(new Reading { N = 1 }).ToHttpResult() is not null,
+    "the literal header is what the contract states, or left out");
+// A range with a body cannot be answered with a status that has none.
+Check(new SpanResult.Status2xx(201, new Reading { N = 1 }).ToHttpResult() is not null, "a status of the range that can have a body is answered");
+Reject<ArgumentOutOfRangeException>(() => new SpanResult.Status2xx(204, new Reading { N = 1 }).ToHttpResult());
+Reject<ArgumentOutOfRangeException>(() => new SpanResult.Status2xx(205, new Reading { N = 1 }).ToHttpResult());
+
+var openApiFirst = await client.GetStringAsync("/openapi/v1.json");
+// The schema transformers change the schemas they are given: asked again (a client, a cache, a second request), the document must not grow or change.
+var openApiAgain = await client.GetStringAsync("/openapi/v1.json");
+var openApiThird = await client.GetStringAsync("/openapi/v1.json");
+Check(openApiFirst == openApiAgain && openApiAgain == openApiThird, "the OpenAPI document is the same each time it is asked for");
+using var doc = JsonDocument.Parse(openApiFirst);
+var paths = doc.RootElement.GetProperty("paths");
+var api = paths.GetProperty("/media").GetProperty("get");
+Check(api.GetProperty("operationId").GetString() == "api", "operation id reserved only in TS");
+var fixedHeader = api.GetProperty("parameters").EnumerateArray().Single(p => p.GetProperty("name").GetString() == "X-Widget-Mode");
+Check(fixedHeader.GetProperty("required").GetBoolean() && fixedHeader.GetProperty("schema").GetProperty("enum")[0].GetString() == "sample", "fixed header schema");
+var responses = api.GetProperty("responses");
+Check(responses.TryGetProperty("400", out _), "document fixed-header rejection");
+var ok = responses.GetProperty("200");
+Check(ok.GetProperty("content").EnumerateObject().Select(p => p.Name).ToHashSet().SetEquals(["application/json", "text/plain"]), "both success media in OpenAPI");
+var okHeaders = ok.GetProperty("headers");
+Check(okHeaders.TryGetProperty("X-JSON", out _) && okHeaders.TryGetProperty("X-Text", out _) && okHeaders.GetProperty("X-Shared").GetProperty("schema").GetProperty("anyOf").GetArrayLength() == 2, "OpenAPI merges media-specific success headers");
+Check(!okHeaders.GetProperty("X-Shared").TryGetProperty("required", out var required) || !required.GetBoolean(), "a header required for only one media type is optional in OpenAPI");
+var conflict = responses.GetProperty("409");
+Check(conflict.GetProperty("content").EnumerateObject().Count() == 2 && conflict.GetProperty("headers").TryGetProperty("X-Problem", out _) && conflict.GetProperty("headers").TryGetProperty("X-Other", out _), "OpenAPI lists both refusal bodies and headers");
+foreach (var (path, media) in new[] { ("/maybe", "application/vnd.widget+json"), ("/maybe", "application/json"), ("/number", "application/json") })
+{
+    var schema = paths.GetProperty(path).GetProperty("get").GetProperty("responses").GetProperty("200").GetProperty("content").GetProperty(media).GetProperty("schema");
+    Check(schema.GetProperty("anyOf").EnumerateArray().Any(s => s.TryGetProperty("type", out var t) &&
+        (t.ValueKind == JsonValueKind.Array ? t.EnumerateArray().Any(v => v.GetString() == "null") : t.GetString() == "null")),
+        "OpenAPI includes the JSON null type: " + schema.GetRawText());
+}
+var ranges = paths.GetProperty("/ranges").GetProperty("get").GetProperty("responses");
+Check(!ranges.TryGetProperty("410-419", out _), "no nonstandard range status in OpenAPI");
+foreach (var (key, header) in new[] { ("4XX", "X-First"), ("410", "X-Partial"), ("419", "X-Partial"), ("413", "X-Exact") })
+{
+    var response = ranges.GetProperty(key);
+    Check(response.GetProperty("headers").EnumerateObject().Single().Name == header && response.GetProperty("content").TryGetProperty("application/json", out _), $"OpenAPI puts headers and body on {key}");
+}
+var rangeOnly = paths.GetProperty("/range-only").GetProperty("get").GetProperty("responses");
+Check(rangeOnly.EnumerateObject().Select(p => p.Name).ToHashSet().SetEquals(Enumerable.Range(410, 10).Select(n => n.ToString())), "range-only operation does not get a phantom 200: " + rangeOnly.GetRawText());
+var ingest = paths.GetProperty("/ingest").GetProperty("post").GetProperty("requestBody").GetProperty("content");
+Check(ingest.EnumerateObject().Single().Name == "application/vnd.widget+json", "fixed Content-Type is documented in requestBody");
+var schemas = doc.RootElement.GetProperty("components").GetProperty("schemas");
+JsonElement Resolve(JsonElement schema)
+{
+    // Resolve only the immediate alias; a child may safely link back to the same component.
+    for (var links = 0; links < 10; links++)
+    {
+        if (schema.TryGetProperty("$ref", out var reference))
+            schema = schemas.GetProperty(reference.GetString()!.Split('/')[^1]);
+        else if (schema.TryGetProperty("allOf", out var allOf) && allOf.GetArrayLength() == 1)
+            schema = allOf[0];
+        else return schema;
+    }
+    throw new InvalidOperationException("Cyclic OpenAPI aliases");
+}
+JsonElement JsonResponse(string path) => paths.GetProperty(path).GetProperty("post").GetProperty("responses").GetProperty("200")
+    .GetProperty("content").GetProperty("application/json").GetProperty("schema");
+JsonElement JsonRequest(string path) => paths.GetProperty(path).GetProperty("post").GetProperty("requestBody")
+    .GetProperty("content").GetProperty("application/json").GetProperty("schema");
+var readGrove = Resolve(JsonResponse("/grove")).GetProperty("properties");
+var createGrove = Resolve(JsonRequest("/grove")).GetProperty("properties");
+foreach (var (properties, visible) in new[] { (readGrove, "observed"), (createGrove, "seed") })
+{
+    var branch = Resolve(properties.GetProperty("branch"));
+    var cases = branch.GetProperty("oneOf").EnumerateArray().ToArray();
+    Check(cases.Length == 2 && cases.All(c => !c.GetProperty("additionalProperties").GetBoolean()), "untagged case schemas are closed");
+    var sprig = cases.Select(c => c.GetProperty("properties")).Single(p => p.TryGetProperty("sprig_id", out _));
+    Check(sprig.TryGetProperty(visible, out _) && Resolve(sprig.GetProperty("next")).GetRawText() == branch.GetRawText(), "recursive union references its visibility-specific wire schema");
+    Check(Resolve(properties.GetProperty("branches").GetProperty("items")).GetRawText() == branch.GetRawText(), "array items reference the union wire schema");
+    Check(Resolve(properties.GetProperty("branchByName").GetProperty("additionalProperties")).GetRawText() == branch.GetRawText(), "dictionary values reference the union wire schema");
+    var standalone = Resolve(properties.GetProperty("twig"));
+    Check(!standalone.TryGetProperty("additionalProperties", out var openness) || openness.GetBoolean(), "OpenAPI standalone model remains open");
+}
+JsonElement NullableValue(JsonElement schema)
+{
+    var choices = Resolve(schema).GetProperty("anyOf").EnumerateArray().ToArray();
+    Check(choices.Length == 2 && choices.Count(s => s.TryGetProperty("type", out var type) && type.GetRawText().Contains("\"null\"", StringComparison.Ordinal)) == 1,
+        "nullable collection entries include a null schema");
+    return Resolve(choices.Single(s => !s.TryGetProperty("type", out var type) || !type.GetRawText().Contains("\"null\"", StringComparison.Ordinal)));
+}
+foreach (var properties in new[] { readGrove, createGrove })
+{
+    var branch = Resolve(properties.GetProperty("branch"));
+    var nullableArray = Resolve(properties.GetProperty("nullableBranches")).GetProperty("items");
+    var nullableDictionary = Resolve(properties.GetProperty("nullableBranchByName")).GetProperty("additionalProperties");
+    var nullableNested = NullableValue(Resolve(properties.GetProperty("nullableNested")).GetProperty("additionalProperties"));
+    Check(NullableValue(nullableArray).GetRawText() == branch.GetRawText() && NullableValue(nullableDictionary).GetRawText() == branch.GetRawText() &&
+        NullableValue(nullableNested.GetProperty("items")).GetRawText() == branch.GetRawText(), "nullable items share the same union cases, without making other collections nullable");
+}
+foreach (var schema in new[] { JsonRequest("/branches"), JsonResponse("/branches") })
+    Check(Resolve(Resolve(schema).GetProperty("items")).TryGetProperty("oneOf", out _), "top-level non-nullable arrays link directly to the sum type");
+foreach (var schema in new[] { JsonRequest("/nullable-branch-map"), JsonResponse("/nullable-branch-map") })
+    Check(NullableValue(Resolve(schema).GetProperty("additionalProperties")).TryGetProperty("oneOf", out _), "top-level nullable dictionary wraps the sum type");
+var bundleSchemas = Resolve(readGrove.GetProperty("bundle")).GetProperty("oneOf").EnumerateArray().Select(c => c.GetProperty("properties"));
+var boxedMapSchema = bundleSchemas.Single(c => c.GetProperty("kind").GetProperty("enum")[0].GetString() == "map").GetProperty("value");
+Check(NullableValue(Resolve(boxedMapSchema).GetProperty("additionalProperties")).TryGetProperty("oneOf", out _), "boxed dictionary payload schema preserves nullable entries");
+var flatCases = Resolve(readGrove.GetProperty("flat")).GetProperty("oneOf").EnumerateArray().ToArray();
+Check(flatCases.Length == 2 && flatCases.All(c => c.GetProperty("required").EnumerateArray().Any(n => n.GetString() == "shape")) &&
+    flatCases.Select(c => c.GetProperty("properties").GetProperty("shape").GetProperty("enum")[0].GetString()).ToHashSet().SetEquals(["round", "square"]),
+    "flat tags are required whether held by the model or added by the converter");
+var gaugeSchema = Resolve(JsonResponse("/gauge"));
+Check(Resolve(JsonRequest("/gauge")).GetRawText() == gaugeSchema.GetRawText() && Resolve(readGrove.GetProperty("gauged")).GetRawText() == gaugeSchema.GetRawText(), "boxed union is JSON at root and nested");
+var nullableGauge = readGrove.GetProperty("nullableGauge").GetProperty("oneOf").EnumerateArray().ToArray();
+Check(nullableGauge.Length == 2 && nullableGauge.Any(s => s.TryGetProperty("type", out var t) && t.GetString() == "null") &&
+    nullableGauge.Any(s => Resolve(s).GetRawText() == gaugeSchema.GetRawText()), "a nullable use retains the named boxed schema and allows JSON null");
+var gaugeCases = gaugeSchema.GetProperty("oneOf").EnumerateArray().ToDictionary(c => c.GetProperty("properties").GetProperty("tag").GetProperty("enum")[0].GetString()!);
+Check(gaugeCases["label"].GetProperty("properties").GetProperty("amount").GetProperty("type").GetString() == "string" &&
+    gaugeCases["count"].GetProperty("properties").GetProperty("amount").GetProperty("format").GetString() == "int32" &&
+    gaugeCases.Values.All(c => c.GetProperty("required").EnumerateArray().Select(n => n.GetString()).ToHashSet().SetEquals(["tag", "amount"])),
+    "boxed schemas require the correct tag and payload per case");
+var emptyCase = Resolve(readGrove.GetProperty("emptyGauge")).GetProperty("oneOf").EnumerateArray()
+    .Single(c => c.GetProperty("properties").GetProperty("tag").GetProperty("enum")[0].GetString() == "empty");
+Check(emptyCase.GetProperty("properties").GetProperty("amount").GetProperty("type").GetString() == "null", "a null payload stays inside the boxed schema");
+var mixedCases = Resolve(readGrove.GetProperty("mixed")).GetProperty("oneOf");
+var nestedGauge = mixedCases.EnumerateArray().Select(Resolve).Single(s => s.TryGetProperty("oneOf", out _));
+var nestedCount = nestedGauge.GetProperty("oneOf").EnumerateArray().Select(s => s.GetProperty("properties"))
+    .Single(p => p.GetProperty("tag").GetProperty("enum")[0].GetString() == "count").GetProperty("amount");
+Check(nestedCount.GetProperty("type").GetString() == "integer" && gaugeCases["count"].GetProperty("properties").GetProperty("amount").GetProperty("type").ValueKind == JsonValueKind.Array,
+    "untagged case narrows quoted numeric tokens even in a nested tagged union without narrowing its standalone schema");
+var stampCases = Resolve(Resolve(JsonResponse("/stamp")).GetProperty("properties").GetProperty("item")).GetProperty("oneOf");
+Check(stampCases.EnumerateArray().Select(c => c.GetProperty("properties").GetProperty("stamp_id").GetProperty("enum")[0].GetString()).ToHashSet().SetEquals(["north", "south"]),
+    "closed case schemas retain both native and extension literal constraints");
+var extensionProperties = Resolve(JsonResponse("/extension-stamps")).GetProperty("properties");
+foreach (var key in new[] { "mapped", "inline" })
+{
+    var alternatives = Resolve(extensionProperties.GetProperty(key)).GetProperty("oneOf");
+    Check(alternatives.EnumerateArray().Select(c => c.GetProperty("properties").GetProperty("mode").GetProperty("enum")[0].GetString()).ToHashSet().SetEquals(["value", "equals"]),
+        $"extension {key} schemas use their wire tags");
+}
+var projected = Resolve(JsonResponse("/parcel"));
+var projectedProperties = projected.GetProperty("properties");
+Check(!projectedProperties.TryGetProperty("parcelKey", out _) && !Resolve(JsonRequest("/parcel")).GetProperty("properties").TryGetProperty("parcelKey", out _), "bodyRoot docs do not put transport metadata in JSON");
+var display = projectedProperties.GetProperty("display_name");
+Check(display.GetProperty("type").GetString() == "string" && !projected.GetProperty("required").EnumerateArray().Any(n => n.GetString() == "display_name"), "optional encoded property is not nullable in OpenAPI");
+
+JsonElement PatchSchema(string path) => Resolve(paths.GetProperty(path).GetProperty("patch").GetProperty("requestBody")
+    .GetProperty("content").GetProperty("application/json").GetProperty("schema"));
+var patchSchema = PatchSchema("/patch-parcel");
+var patchItems = Resolve(Resolve(patchSchema.GetProperty("properties").GetProperty("parts")).GetProperty("items"));
+Check(!patchSchema.TryGetProperty("required", out _) && patchItems.GetProperty("required")[0].GetString() == "label" &&
+    PatchSchema("/replace-parcel").GetProperty("required").GetArrayLength() == 3, "OpenAPI PATCH optionality preserves required collection items");
+
+var literalProperties = Resolve(JsonResponse("/literals")).GetProperty("properties");
+JsonElement[] Cases(string name) => Resolve(literalProperties.GetProperty(name)).GetProperty("oneOf").EnumerateArray().ToArray();
+Check(Cases("code").Select(s => s.GetProperty("properties").GetProperty("code").GetProperty("enum")[0].GetInt32()).ToHashSet().SetEquals([1, 2]), "numeric case schemas preserve exact literals");
+Check(Cases("flag").Select(s => s.GetProperty("properties").GetProperty("flag").GetProperty("enum")[0].GetBoolean()).ToHashSet().SetEquals([true, false]), "boolean case schemas preserve exact literals");
+Check(Cases("marker").Any(s => s.GetProperty("properties").GetProperty("marker").GetProperty("type").GetString() == "null"), "null-only case schema stays null-only");
+Check(Cases("tiny").Any(s => (!s.TryGetProperty("properties", out var ps) || !ps.EnumerateObject().Any()) && !s.GetProperty("additionalProperties").GetBoolean()), "empty object case is closed in OpenAPI");
+Check(Resolve(JsonRequest("/one")).GetProperty("enum")[0].GetInt32() == 1 && Resolve(JsonResponse("/one")).GetProperty("enum")[0].GetInt32() == 1, "root literal request and response schemas");
+Check(paths.GetProperty("/partial-bytes").GetProperty("get").GetProperty("responses").GetProperty("206").GetProperty("content").GetProperty("application/octet-stream").GetProperty("schema").GetProperty("format").GetString() == "binary", "binary schema is on 206");
+var slots = Resolve(JsonResponse("/slots")).GetProperty("properties");
+var slotTypes = Resolve(slots.GetProperty("choice")).GetProperty("oneOf").EnumerateArray()
+    .Select(c => Resolve(c.GetProperty("properties").GetProperty("slot")).GetProperty("type").GetString());
+Check(slotTypes.ToHashSet().SetEquals(["integer", "string"]) &&
+    Resolve(Resolve(slots.GetProperty("standalone")).GetProperty("properties").GetProperty("slot")).GetProperty("type").ValueKind == JsonValueKind.Array,
+    "only the untagged numeric arm excludes numeric strings in OpenAPI");
+var literalHeaderSchemas = paths.GetProperty("/fixed-primitives").GetProperty("get").GetProperty("parameters").EnumerateArray()
+    .ToDictionary(p => p.GetProperty("name").GetString()!, p => p);
+Check(literalHeaderSchemas.Values.All(p => p.GetProperty("required").GetBoolean()) &&
+    literalHeaderSchemas["X-Count"].GetProperty("schema").GetProperty("enum")[0].GetInt32() == 7 &&
+    literalHeaderSchemas["X-Ready"].GetProperty("schema").GetProperty("enum")[0].GetBoolean(), "fixed primitive header schemas keep their JSON types and literal enums");
+async Task<(HttpStatusCode Status, string Body)> Phases(string path)
+{
+    using var response = await client.GetAsync(path);
+    return (response.StatusCode, await response.Content.ReadAsStringAsync());
+}
+var phased = await Phases("/phases/in-progress?required=done&stage=done&stages=in-progress&stages=done");
+Check(phased.Status == HttpStatusCode.OK && phased.Body == "InProgress|Done|Done|InProgress,Done", "an enum parameter is read by its wire value: " + phased.Body);
+var omitted = await Phases("/phases/done?required=in-progress");
+Check(omitted.Status == HttpStatusCode.OK && omitted.Body == "Done||InProgress|", "a parameter left out is null: " + omitted.Body);
+Check((await Phases("/phases/InProgress?required=done")).Status == HttpStatusCode.BadRequest, "the name of the member is not a wire value (path)");
+Check((await Phases("/phases/done?required=Done")).Status == HttpStatusCode.BadRequest, "the name of the member is not a wire value (query)");
+Check((await Phases("/phases/done?required=done&stage=other")).Status == HttpStatusCode.BadRequest, "a value the contract does not list is refused");
+Check((await Phases("/phases/done?required=done&stages=done&stages=nope")).Status == HttpStatusCode.BadRequest, "one bad entry of a list is refused");
+Check((await Phases("/phases/done")).Status == HttpStatusCode.BadRequest, "a required enum parameter that is missing is refused");
+Check((await Phases("/phases/done?required=done&level=3")).Status == HttpStatusCode.OK, "a literal query parameter that matches is accepted");
+Check((await Phases("/phases/done?required=done&level=4")).Status == HttpStatusCode.BadRequest, "a literal query parameter with another value is refused");
+Check((await Phases("/phases/done?required=done&tags=a&tags=a")).Status == HttpStatusCode.OK, "a list of one literal that matches is accepted");
+Check((await Phases("/phases/done?required=done&tags=a&tags=zzz")).Status == HttpStatusCode.BadRequest, "an entry of a list of one literal that differs is refused");
+Check((await Phases("/lit/x")).Status == HttpStatusCode.OK, "a request with no Accept is not refused for it");
+Check((await Phases("/lit/y")).Status == HttpStatusCode.BadRequest, "a path parameter of one literal is checked");
+Check((await Phases("/pathlit/2/true")).Status == HttpStatusCode.OK, "path parameters of a number and a boolean literal that match are accepted");
+Check((await Phases("/pathlit/3/true")).Status == HttpStatusCode.BadRequest && (await Phases("/pathlit/2/false")).Status == HttpStatusCode.BadRequest, "path parameters of a literal that differ are refused");
+using var wrongMode = new HttpRequestMessage(HttpMethod.Get, "/phases/done?required=done");
+wrongMode.Headers.Add("X-Mode", "exclude");
+Check((await client.SendAsync(wrongMode)).StatusCode == HttpStatusCode.BadRequest, "an optional literal header with another value is refused");
+Console.WriteLine("wire and OpenAPI regressions passed");
+
+public sealed class NeedsEndpoint : NeedsEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<NeedsResult> AnswerAsync(NeedsRequest request, CancellationToken ct) => Task.FromResult<NeedsResult>(request.Q == "left-out"
+        ? new NeedsResult.Ok(new Reading { N = 1 })
+        : new NeedsResult.Ok(new Reading { N = 1 }, "yes"));
+}
+
+public sealed class MediaEndpoint : ApiEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ApiResult> AnswerAsync(ApiRequest request, CancellationToken ct) => Task.FromResult<ApiResult>(request.Form switch
+    {
+        "json" => new ApiResult.OkJson(new Widget { Count = 3 }, Note.ABC, 7),
+        "text" => new ApiResult.OkTextPlain("three", "text"),
+        "problem" => new ApiResult.ConflictProblemJson(new Fault { Message = "problem" }, "first"),
+        _ => new ApiResult.ConflictJson(new Widget { Count = 4 }, "last"),
+    });
+}
+
+public sealed class NullableEndpoint : MaybeEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<MaybeResult> AnswerAsync(MaybeRequest request, CancellationToken ct) => Task.FromResult<MaybeResult>(new MaybeResult.OkVndWidgetJson(null));
+}
+
+public sealed class NullableNumberEndpoint : MaybeNumberEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<MaybeNumberResult> AnswerAsync(MaybeNumberRequest request, CancellationToken ct) => Task.FromResult<MaybeNumberResult>(new MaybeNumberResult.Ok(null));
+}
+
+public sealed class RangeEndpoint : RangesEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task OnMissingParameterAsync(string location, string name, CancellationToken ct) =>
+        SendAnswerAsync(new RangesResult.Status4xx(400, new Fault { Message = $"missing {location} {name}" }, "missing"));
+    protected override Task<RangesResult> AnswerAsync(RangesRequest request, CancellationToken ct) => Task.FromResult<RangesResult>(request.Code switch
+    {
+        413 => new RangesResult.PayloadTooLarge(new Widget { Count = 1 }, "exact"),
+        >= 410 and <= 419 => new RangesResult.Status410To419(request.Code.Value, new Fault { Message = "partial" }, "partial"),
+        >= 400 and <= 499 => new RangesResult.Status4xx(request.Code.Value, new Fault { Message = "range" }, "range"),
+        _ => new RangesResult.NoContent(),
+    });
+}
+
+public sealed class BinaryEndpoint : BitsEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<BitsResult> AnswerAsync(BitsRequest request, CancellationToken ct) => Task.FromResult<BitsResult>(new BitsResult.Ok([1, 2, 3], "bytes", "png", "image/png"));
+}
+
+public sealed class GroveEndpoint : ExchangeEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ExchangeResult> AnswerAsync(ExchangeRequest request, CancellationToken ct) => throw new NotSupportedException();
+}
+
+public sealed class GaugeEndpoint : GaugeEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<GaugeResult> AnswerAsync(GaugeRequest request, CancellationToken ct) => Task.FromResult<GaugeResult>(new GaugeResult.Ok(request.Body!));
+}
+
+public sealed class StampEndpoint : StampEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<StampResult> AnswerAsync(StampRequest request, CancellationToken ct) => throw new NotSupportedException();
+}
+
+public sealed class ExtensionStampEndpoint : ExtensionStampsEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ExtensionStampsResult> AnswerAsync(ExtensionStampsRequest request, CancellationToken ct) => throw new NotSupportedException();
+}
+
+public sealed class ParcelEndpoint : ParcelEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ParcelResult> AnswerAsync(ParcelRequest request, CancellationToken ct) => Task.FromResult<ParcelResult>(new ParcelResult.Ok(request.Body!, request.ParcelKey!));
+}
+
+public sealed class PatchParcelEndpoint : PatchParcelEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PatchParcelResult> AnswerAsync(PatchParcelRequest request, CancellationToken ct) => Task.FromResult<PatchParcelResult>(new PatchParcelResult.NoContent());
+}
+
+public sealed class ReplaceParcelEndpoint : ReplaceParcelEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ReplaceParcelResult> AnswerAsync(ReplaceParcelRequest request, CancellationToken ct) => Task.FromResult<ReplaceParcelResult>(new ReplaceParcelResult.NoContent());
+}
+
+public sealed class LiteralsEndpoint : LiteralsEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<LiteralsResult> AnswerAsync(LiteralsRequest request, CancellationToken ct) => throw new NotSupportedException();
+}
+
+public sealed class NothingEndpoint : NothingEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<NothingResult> AnswerAsync(NothingRequest request, CancellationToken ct) => Task.FromResult<NothingResult>(new NothingResult.Ok(null));
+}
+
+public sealed class PartialBytesEndpoint : PartialBytesEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PartialBytesResult> AnswerAsync(PartialBytesRequest request, CancellationToken ct) => Task.FromResult<PartialBytesResult>(
+        new PartialBytesResult.PartialContent([4, 5], "bytes 0-1/4", ["a=1; Path=/", "b=2; Expires=Wed, 21 Oct 2037 07:28:00 GMT"]));
+}
+
+public sealed class OneEndpoint : OneEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<OneResult> AnswerAsync(OneRequest request, CancellationToken ct) => Task.FromResult<OneResult>(new OneResult.Ok(request.Body!.Value));
+}
+
+public sealed class SlotsEndpoint : SlotsEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<SlotsResult> AnswerAsync(SlotsRequest request, CancellationToken ct) => Task.FromResult<SlotsResult>(new SlotsResult.Ok(request.Body!));
+}
+
+public sealed class SaveEndpoint : SaveEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<SaveResult> AnswerAsync(SaveInput request, CancellationToken ct) => Task.FromResult<SaveResult>(new SaveResult.Ok(new SaveRequest { Id = "assigned", Name = request.Body!.Name }));
+}
+
+public sealed class FixedPrimitivesEndpoint : FixedPrimitivesEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<FixedPrimitivesResult> AnswerAsync(FixedPrimitivesRequest request, CancellationToken ct) => Task.FromResult<FixedPrimitivesResult>(new FixedPrimitivesResult.NoContent());
+}
+
+public sealed class BranchesEndpoint : BranchesEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<BranchesResult> AnswerAsync(BranchesRequest request, CancellationToken ct) => Task.FromResult<BranchesResult>(
+        new BranchesResult.Ok([new Branch.Twig(new Twig { Length = 2 })]));
+}
+
+public sealed class BranchMapEndpoint : BranchMapEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<BranchMapResult> AnswerAsync(BranchMapRequest request, CancellationToken ct) => Task.FromResult<BranchMapResult>(
+        new BranchMapResult.Ok(new Dictionary<string, Branch>()));
+}
+
+public sealed class NullableBranchMapEndpoint : NullableBranchMapEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<NullableBranchMapResult> AnswerAsync(NullableBranchMapRequest request, CancellationToken ct) => Task.FromResult<NullableBranchMapResult>(
+        new NullableBranchMapResult.Ok(new Dictionary<string, Branch?> { ["x"] = request.Body!["x"] is null ? null : new Branch.Twig(new Twig { Length = 2 }) }));
+}
+
+public sealed class RangeOnlyEndpoint : RangeOnlyEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<RangeOnlyResult> AnswerAsync(RangeOnlyRequest request, CancellationToken ct) => Task.FromResult<RangeOnlyResult>(new RangeOnlyResult.Status410To419(410, new Fault { Message = "partial" }));
+}
+
+public sealed class IngestEndpoint : IngestEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<IngestResult> AnswerAsync(IngestRequest request, CancellationToken ct) => Task.FromResult<IngestResult>(new IngestResult.NoContent());
+}
+
+
+public sealed class PhasesEndpoint : PhasesEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PhasesResult> AnswerAsync(PhasesRequest request, CancellationToken ct) => Task.FromResult<PhasesResult>(
+        new PhasesResult.Ok($"{request.Phase}|{request.Stage}|{request.Required}|{string.Join(",", request.Stages ?? [])}"));
+    protected override Task OnMissingParameterAsync(string location, string name, CancellationToken ct) => SendAnswerAsync(new PhasesResult.BadRequest(new Fault { Message = "missing " + name }));
+    protected override Task OnInvalidParameterAsync(string location, string name, CancellationToken ct) => SendAnswerAsync(new PhasesResult.BadRequest(new Fault { Message = "invalid " + name }));
+}
+
+public sealed class LitEndpoint : LitEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<LitResult> AnswerAsync(LitRequest request, CancellationToken ct) => Task.FromResult<LitResult>(new LitResult.Ok(new Reading { N = 1 }));
+}
+
+public sealed class PathLitEndpoint : PathLitEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PathLitResult> AnswerAsync(PathLitRequest request, CancellationToken ct) => Task.FromResult<PathLitResult>(new PathLitResult.Ok(new Reading { N = 1 }));
+}

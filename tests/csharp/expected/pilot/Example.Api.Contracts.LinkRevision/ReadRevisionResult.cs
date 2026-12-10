@@ -11,22 +11,54 @@ public abstract record ReadRevisionResult
     {
     }
 
-    /// <summary>The statuses the contract lists. Whatever answers the operation (the handler, a filter of the route, a failed validation) answers with one of them.</summary>
-    public static global::System.Collections.Generic.IReadOnlyList<int> Statuses { get; } = [200];
+    /// <summary>The statuses the contract lists: the handler answers with one of them. The endpoint itself also answers 400, with no body, to a request that lacks a query parameter or a header the contract requires, has a header that is not the one it fixes, or a body that is not the literal it states: the contract lists that 400 only if it lists 400.</summary>
+    public static global::System.Collections.Generic.IReadOnlyList<int> Statuses { get; } = [200, 429];
 
     /// <summary>The HTTP answer for this result: its status, its content type and its body.</summary>
     public global::Microsoft.AspNetCore.Http.IResult ToHttpResult()
     {
         return this switch
         {
-            ReadRevisionResult.Ok answer => global::Microsoft.AspNetCore.Http.TypedResults.Json(answer.Body, statusCode: 200),
+            ReadRevisionResult.Ok answer => new WithHeaders(global::Microsoft.AspNetCore.Http.TypedResults.Json(answer.Body, statusCode: 200), ("Cache-Control", "no-store"), ("X-Request-Id", answer.RequestId), ("X-Hits", answer.Hits?.ToString(global::System.Globalization.CultureInfo.InvariantCulture)), ("X-Tags", answer.Tags is null ? null : string.Join(", ", global::System.Linq.Enumerable.Select(answer.Tags, item => item)))),
+            ReadRevisionResult.TooManyRequests answer => new WithHeaders(global::Microsoft.AspNetCore.Http.TypedResults.Json(answer.Body, statusCode: 429, contentType: "application/problem+json"), ("Retry-After", answer.RetryAfter.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),
             _ => throw new global::System.InvalidOperationException($"The result {GetType().Name} is not one the contract lists."),
         };
     }
 
+    private sealed class WithHeaders : global::Microsoft.AspNetCore.Http.IResult
+    {
+        private readonly global::Microsoft.AspNetCore.Http.IResult _inner;
+        private readonly (string Name, global::Microsoft.Extensions.Primitives.StringValues Value)[] _headers;
+
+        public WithHeaders(global::Microsoft.AspNetCore.Http.IResult inner, params (string Name, global::Microsoft.Extensions.Primitives.StringValues Value)[] headers)
+        {
+            _inner = inner;
+            _headers = headers;
+        }
+
+        public global::System.Threading.Tasks.Task ExecuteAsync(global::Microsoft.AspNetCore.Http.HttpContext httpContext)
+        {
+            foreach (var (name, value) in _headers)
+            {
+                if (value.Count != 0)
+                {
+                    httpContext.Response.Headers[name] = value;
+                }
+            }
+
+            return _inner.ExecuteAsync(httpContext);
+        }
+    }
+
     /// <summary>The status 200 with its body.</summary>
-    public sealed record Ok(global::Example.Contracts.Common.PublicCheckoutRevisionHttpResponse Body) : ReadRevisionResult
+    public sealed record Ok(global::Example.Contracts.Common.PublicCheckoutRevisionHttpResponse Body, string RequestId, int? Hits = null, global::System.Collections.Generic.IReadOnlyList<string>? Tags = null) : ReadRevisionResult
     {
         public const int StatusCode = 200;
+    }
+
+    /// <summary>The status 429 with its body.</summary>
+    public sealed record TooManyRequests(global::Example.Api.Contracts.LinkRevision.TooManyRequests Body, int RetryAfter) : ReadRevisionResult
+    {
+        public const int StatusCode = 429;
     }
 }
