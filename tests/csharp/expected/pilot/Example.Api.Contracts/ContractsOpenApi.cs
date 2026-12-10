@@ -26,59 +26,107 @@ public static class ContractsOpenApi
     }
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Class)]
-    public sealed class UnionTagAttribute(string property, string? payload) : global::System.Attribute
+    public sealed class UnionTagAttribute : global::System.Attribute
     {
-        public string Property { get; } = property;
-        public string? Payload { get; } = payload;
+        public UnionTagAttribute(string property, string? payload)
+        {
+            Property = property;
+            Payload = payload;
+        }
+
+        public string Property { get; }
+        public string? Payload { get; }
     }
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
-    public sealed class UnionCaseAttribute(global::System.Type type, string? tagValue, string? literal, bool nullable = false, bool nullOnly = false, string? items = null) : global::System.Attribute
+    public sealed class UnionCaseAttribute : global::System.Attribute
     {
-        public global::System.Type Type { get; } = type;
-        public string? TagValue { get; } = tagValue;
-        public string? Literal { get; } = literal;
-        public bool Nullable { get; } = nullable;
-        public bool NullOnly { get; } = nullOnly;
-        public string? Items { get; } = items;
+        public UnionCaseAttribute(global::System.Type type, string? tagValue, string? literal, bool nullable = false, bool nullOnly = false, string? items = null)
+        {
+            Type = type;
+            TagValue = tagValue;
+            Literal = literal;
+            Nullable = nullable;
+            NullOnly = nullOnly;
+            Items = items;
+        }
+
+        public global::System.Type Type { get; }
+        public string? TagValue { get; }
+        public string? Literal { get; }
+        public bool Nullable { get; }
+        public bool NullOnly { get; }
+        public string? Items { get; }
     }
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
-    public sealed class UnionItemsAttribute(string shape) : global::System.Attribute
+    public sealed class UnionItemsAttribute : global::System.Attribute
     {
-        public string Shape { get; } = shape;
+        public UnionItemsAttribute(string shape)
+        {
+            Shape = shape;
+        }
+
+        public string Shape { get; }
     }
 
     internal static T CheckedUnionItems<T>(T value, global::System.Func<T, bool> invalid)
         => value is not null && invalid(value) ? throw new global::System.Text.Json.JsonException("A non-nullable union collection entry was null.") : value;
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
-    public sealed class LiteralAttribute(string value, bool nullable = false) : global::System.Attribute
+    public sealed class LiteralAttribute : global::System.Attribute
     {
-        public string Value { get; } = value;
-        public bool Nullable { get; } = nullable;
+        public LiteralAttribute(string value, bool nullable = false)
+        {
+            Value = value;
+            Nullable = nullable;
+        }
+
+        public string Value { get; }
+        public bool Nullable { get; }
     }
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
-    public sealed class NumberLiteralAttribute(string json) : global::System.Text.Json.Serialization.JsonConverterAttribute
+    public sealed class NumberLiteralAttribute : global::System.Text.Json.Serialization.JsonConverterAttribute
     {
+        private readonly string _json;
+
+        public NumberLiteralAttribute(string json)
+        {
+            _json = json;
+        }
+
         public override global::System.Text.Json.Serialization.JsonConverter CreateConverter(global::System.Type type)
-            => type == typeof(double?) ? new NullableLiteralNumber(json) : new LiteralNumber(json);
+            => type == typeof(double?) ? new NullableLiteralNumber(_json) : new LiteralNumber(_json);
     }
 
-    private sealed class LiteralNumber(string json) : global::System.Text.Json.Serialization.JsonConverter<double>
+    private sealed class LiteralNumber : global::System.Text.Json.Serialization.JsonConverter<double>
     {
+        private readonly string _json;
+
+        public LiteralNumber(string json)
+        {
+            _json = json;
+        }
+
         public override double Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)
-            => ReadLiteralNumber(ref reader, json);
+            => ReadLiteralNumber(ref reader, _json);
 
         public override void Write(global::System.Text.Json.Utf8JsonWriter writer, double value, global::System.Text.Json.JsonSerializerOptions options)
             => writer.WriteNumberValue(value);
     }
 
-    private sealed class NullableLiteralNumber(string json) : global::System.Text.Json.Serialization.JsonConverter<double?>
+    private sealed class NullableLiteralNumber : global::System.Text.Json.Serialization.JsonConverter<double?>
     {
+        private readonly string _json;
+
+        public NullableLiteralNumber(string json)
+        {
+            _json = json;
+        }
+
         public override double? Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)
-            => reader.TokenType == global::System.Text.Json.JsonTokenType.Null ? null : ReadLiteralNumber(ref reader, json);
+            => reader.TokenType == global::System.Text.Json.JsonTokenType.Null ? null : ReadLiteralNumber(ref reader, _json);
 
         public override void Write(global::System.Text.Json.Utf8JsonWriter writer, double? value, global::System.Text.Json.JsonSerializerOptions options)
         {
@@ -254,8 +302,17 @@ public static class ContractsOpenApi
         }
     }
 
-    private sealed class NumericCaseSchemas(global::Microsoft.OpenApi.OpenApiDocument document, global::System.Collections.Generic.HashSet<string> untagged)
+    private sealed class NumericCaseSchemas
     {
+        private readonly global::Microsoft.OpenApi.OpenApiDocument _document;
+        private readonly global::System.Collections.Generic.HashSet<string> _untagged;
+
+        public NumericCaseSchemas(global::Microsoft.OpenApi.OpenApiDocument document, global::System.Collections.Generic.HashSet<string> untagged)
+        {
+            _document = document;
+            _untagged = untagged;
+        }
+
         // Restrict number tokens inside untagged cases without modifying schemas used by standalone DTOs.
         private readonly global::System.Collections.Generic.Dictionary<global::Microsoft.OpenApi.OpenApiSchema, global::Microsoft.OpenApi.OpenApiSchema> _copies = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
         private readonly global::System.Collections.Generic.Dictionary<string, string> _keys = new();
@@ -268,8 +325,8 @@ public static class ContractsOpenApi
             if (source is global::Microsoft.OpenApi.OpenApiSchemaReference reference)
             {
                 var id = reference.Reference.Id;
-                var schemas = document.Components!.Schemas!;
-                if (id is null || reference.Reference.ExternalResource is not null || untagged.Contains(id) || !schemas.TryGetValue(id, out var original)) return source;
+                var schemas = _document.Components!.Schemas!;
+                if (id is null || reference.Reference.ExternalResource is not null || _untagged.Contains(id) || !schemas.TryGetValue(id, out var original)) return source;
                 if (!_keys.TryGetValue(id, out var key))
                 {
                     var stem = "TypeSpec.Numeric." + id;
@@ -279,7 +336,7 @@ public static class ContractsOpenApi
                     schemas.Add(key, new global::Microsoft.OpenApi.OpenApiSchema());
                     schemas[key] = Copy(original);
                 }
-                return new global::Microsoft.OpenApi.OpenApiSchemaReference(key, document);
+                return new global::Microsoft.OpenApi.OpenApiSchemaReference(key, _document);
             }
 
             if (source is not global::Microsoft.OpenApi.OpenApiSchema schema) return source;

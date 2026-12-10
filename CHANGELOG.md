@@ -1,5 +1,8 @@
 # Changes
 
+**0.8.1**
+- C#: the helper classes of the generated results, converters and attributes (`JsonAnswer<T>`, `BinaryAnswer`, `LiteralNumber`, `UnionCaseAttribute`, ...) write their constructors and fields out instead of primary constructors, for a project that forbids primary constructors. `tests/csharp/run.sh` fails if a generated class or struct has one.
+
 **0.8.0**
 - **Breaking:** C#: a request body the endpoint rejects (a literal it does not match, a null entry in a list that allows none) goes through `OnInvalidBodyAsync`: virtual (a bare 400) or, when the contract's 400 has a body, abstract like the other hooks.
 - C#: a value that does not parse as the type of a number, boolean or list parameter (`?n=abc` for `int32`) is answered by FastEndpoints with its own `400` before the endpoint's checks; the hooks (`OnMissingParameterAsync`, `OnInvalidParameterAsync`) receive the values that parse.

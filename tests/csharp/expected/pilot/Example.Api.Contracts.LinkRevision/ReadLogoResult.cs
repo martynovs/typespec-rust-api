@@ -24,15 +24,26 @@ public abstract record ReadLogoResult
         };
     }
 
-    private sealed class BinaryAnswer(byte[] body, int status, string media) : global::Microsoft.AspNetCore.Http.IResult
+    private sealed class BinaryAnswer : global::Microsoft.AspNetCore.Http.IResult
     {
+        private readonly byte[] _body;
+        private readonly int _status;
+        private readonly string _media;
+
+        public BinaryAnswer(byte[] body, int status, string media)
+        {
+            _body = body;
+            _status = status;
+            _media = media;
+        }
+
         public global::System.Threading.Tasks.Task ExecuteAsync(global::Microsoft.AspNetCore.Http.HttpContext httpContext)
         {
-            httpContext.Response.StatusCode = status;
-            httpContext.Response.ContentType = media;
-            httpContext.Response.ContentLength = body.Length;
+            httpContext.Response.StatusCode = _status;
+            httpContext.Response.ContentType = _media;
+            httpContext.Response.ContentLength = _body.Length;
             return global::Microsoft.AspNetCore.Http.HttpMethods.IsHead(httpContext.Request.Method) ? global::System.Threading.Tasks.Task.CompletedTask :
-                httpContext.Response.Body.WriteAsync(new global::System.ReadOnlyMemory<byte>(body), httpContext.RequestAborted).AsTask();
+                httpContext.Response.Body.WriteAsync(new global::System.ReadOnlyMemory<byte>(_body), httpContext.RequestAborted).AsTask();
         }
     }
 

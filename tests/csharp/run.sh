@@ -6,7 +6,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 
 # (What an earlier run wrote is not what this one does: a type that was renamed would stay, and be built, and be taken by --update.)
-rm -rf tests/csharp/generated/pilot
+rm -rf tests/csharp/generated
 bun x tsp compile tests/csharp/pilot >/dev/null
 if [ "${1:-}" = "--update" ]; then
   rm -rf tests/csharp/expected/pilot
@@ -281,5 +281,22 @@ if bun x tsp compile "$named/main.tsp" --emit "$root" --option "@martynovs/types
   echo "ok   named-enum (a nullable named enum is that enum; a fixed Content-Type with no body is not checked)"
 else
   echo "FAIL named-enum: a nullable named enum is written again, or a bodyless request checks its Content-Type" >&2; tail -5 "$named/log" >&2; ls "$named/out/Named.Named" >&2; failed=1
+fi
+# The C# written has no primary constructor on a class or a struct (a project may forbid them): every file of every output above is scanned, a declaration across lines too.
+# (ripgrep, or a grep that has -P: the BSD grep of macOS has not, and exits 2, which is a failure here and not "no match".)
+primary=0
+if command -v rg >/dev/null; then
+  rg --files-with-matches --pcre2 --multiline --glob '*.cs' '(?<!record\s)\b(?:class|struct)\s+\w+(?:<[^>]*>)?\s*\(' tests/csharp/generated || primary=$?
+else
+  grep -rlPz --include='*.cs' '(?<!record\s)\b(?:class|struct)\s+\w+(?:<[^>]*>)?\s*\(' tests/csharp/generated || primary=$?
+fi
+if [ "$primary" -eq 0 ]; then
+  echo "FAIL primary-constructor: a class or a struct written has one (the files above): write the constructor and the fields out" >&2
+  failed=1
+elif [ "$primary" -ne 1 ]; then
+  echo "FAIL primary-constructor: grep -P failed (exit $primary): it cannot check the files" >&2
+  failed=1
+else
+  echo "ok   no primary constructor in a class or a struct written"
 fi
 exit $failed
