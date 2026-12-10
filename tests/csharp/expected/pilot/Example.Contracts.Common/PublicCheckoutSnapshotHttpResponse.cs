@@ -4,6 +4,7 @@
 
 namespace Example.Contracts.Common;
 
+[global::Example.Api.Contracts.ContractsOpenApi.WithoutNull("cancelled")]
 [global::System.Text.Json.Serialization.JsonUnmappedMemberHandling(global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed partial class PublicCheckoutSnapshotHttpResponse
 {

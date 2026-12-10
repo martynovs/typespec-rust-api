@@ -79,4 +79,30 @@ TSP
 refuse form-body "request body is not generated to C#" <<'TSP'
 @route("/x") @post op x(@header contentType: "multipart/form-data", @multipartBody body: { name: HttpPart<string> }): { @body body: string };
 TSP
+# Contracts compiled one at a time into one directory share the registry: it is the same file after each, and each type says itself what it needs of it.
+alone="$root/tests/csharp/generated/alone"
+rm -rf "$alone"
+for n in A B; do
+  mkdir -p "$alone/$n"
+  cat >"$alone/$n/main.tsp" <<TSP
+import "@typespec/http";
+using Http;
+@service(#{ title: "Alone$n" })
+namespace Alone$n;
+model Item$n { name: string; note?: string; }
+@route("/$n") @get op get$n(): { @body body: Item$n };
+TSP
+done
+registry=""
+for n in A B; do
+  bun x tsp compile "$alone/$n/main.tsp" --emit "$root" --option "@martynovs/typespec-rust-api.cs-output-dir=$alone/out" --option "@martynovs/typespec-rust-api.cs-namespace-prefix=Alone" >"$alone/$n/log" 2>&1 || { echo "FAIL separate-compiles: $n was not written" >&2; cat "$alone/$n/log" >&2; failed=1; continue; }
+  if [ -n "$registry" ] && [ "$registry" != "$(cat "$alone/out/Alone/ContractsOpenApi.cs")" ]; then echo "FAIL separate-compiles: the registry differs after $n" >&2; failed=1; fi
+  registry=$(cat "$alone/out/Alone/ContractsOpenApi.cs")
+done
+if [ -f "$alone/out/Alone.AloneA/ItemA.cs" ] && [ -f "$alone/out/Alone.AloneB/ItemB.cs" ] \
+  && grep -q 'ContractsOpenApi.WithoutNull("note")' "$alone/out/Alone.AloneA/ItemA.cs" && grep -q 'ContractsOpenApi.WithoutNull("note")' "$alone/out/Alone.AloneB/ItemB.cs"; then
+  echo "ok   separate-compiles (one registry, each type says what it needs of it)"
+else
+  echo "FAIL separate-compiles: a type is missing, or does not say what it needs of the registry" >&2; failed=1
+fi
 exit $failed

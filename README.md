@@ -302,7 +302,7 @@ the keys that variant does not list. A model with `@discriminator` is its own pr
 tsp compile . --option "@martynovs/typespec-rust-api.cs-output-dir=src/Generated" --option "@martynovs/typespec-rust-api.cs-namespace-prefix=MyApp.Contracts"
 ```
 
-One file for each type, `<namespace>/<Name>.cs`; a type that several contracts share (a namespace outside the `@service` one) keeps its own namespace and is written, the same, by each contract that uses it.
+Contracts can be compiled together (an entry file that imports them all) or one at a time into one directory: a type that is written twice is written the same, and the registry is the same file each time. One file for each type, `<namespace>/<Name>.cs`; a type that several contracts share (a namespace outside the `@service` one) keeps its own namespace and is written, the same, by each contract that uses it.
 
 | Contract | C# |
 |---|---|
@@ -311,7 +311,7 @@ One file for each type, `<namespace>/<Name>.cs`; a type that several contracts s
 | an enum, a union of string literals | an `enum` with `[JsonStringEnumMemberName]` and a converter that refuses a number and a value it does not list |
 | `T[]`, `Record<T>` | `IReadOnlyList<T>`, `IReadOnlyDictionary<string, T>` |
 | an operation | `<Op>Request` (what FastEndpoints binds: `[RouteParam]`, `[QueryParam]`, `[FromHeader]`, `[FromBody]`), `<Op>Result` (one variant for each status, `StatusCode`, `ToHttpResult()`), `<Op>EndpointBase` (the route, the OpenAPI description of its parameters, body, statuses and `x-*` extensions, `ConfigureAccess()`, `AnswerAsync()`, `SendAnswerAsync()`) |
-| a service | `<Service>OpenApi.Configure(options)`: the schema transformer, to register with the application's `OpenApiOptions` |
+| the program | `ContractsOpenApi.Configure(options)` in the `cs-namespace-prefix` namespace (`Contracts` when there is none): one schema transformer for every generated type, to register once with the application's `OpenApiOptions`; a type says itself which of its properties it takes the null from, with `[ContractsOpenApi.WithoutNull("name")]` |
 
 `cs-namespace-prefix` (dot-separated C# names, none a keyword) is put before the namespace of a contract's own types. `cs-docs: false` leaves the descriptions of the contract out of the documentation comments.
 

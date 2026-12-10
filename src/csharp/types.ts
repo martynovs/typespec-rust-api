@@ -80,9 +80,15 @@ export class CSharpWriter {
   private readonly owners = new Map<string, string>();
   private readonly numbered = new Map<Type, string>();
   /** The classes written, with the properties that are optional and not nullable: C# can only say them as `T?`, which a document would write as nullable. */
-  readonly models: { type: string; unnull: string[] }[] = [];
+  /** Whether a type refers to the schema transformer, which is then written. */
+  registryUsed = false;
 
   constructor(readonly program: Program, private readonly options: WriterOptions, private readonly serviceRoots: Namespace[]) {}
+
+  /** The namespace of the schema transformer (`ContractsOpenApi`): the prefix of the contracts' own types, or `Contracts` when there is none. The same for every contract. */
+  get registryNamespace(): string {
+    return this.options.namespacePrefix || "Contracts";
+  }
 
   // -------------------------------------------------------------------------------------------------------------------
   // Names
@@ -317,11 +323,12 @@ export class CSharpWriter {
         return this.property(p, n, name);
       });
       const unnull = props.filter((p) => p.optional && !isNullable(p.type)).map((p) => this.wireName(p));
-      if (unnull.length) this.models.push({ type: `global::${csNs}.${name}`, unnull });
+      if (unnull.length) this.registryUsed = true;
+      const withoutNull = unnull.map((p) => `[global::${this.registryNamespace}.ContractsOpenApi.WithoutNull(${q(p)})]\n`).join("");
       const doc = xmlDoc(this.options.docs ? [getDoc(this.program, t) ?? getSummary(this.program, t) ?? ""] : []);
       return [
         `namespace ${csNs};`, "",
-        `${doc}${closed ? `[${JS}.JsonUnmappedMemberHandling(${JS}.JsonUnmappedMemberHandling.Disallow)]\n` : ""}public sealed partial class ${name}`, "{",
+        `${doc}${withoutNull}${closed ? `[${JS}.JsonUnmappedMemberHandling(${JS}.JsonUnmappedMemberHandling.Disallow)]\n` : ""}public sealed partial class ${name}`, "{",
         members.join("\n\n"), "}", "",
       ].join("\n").replace(/\n\n\}\n$/, "\n}\n").replace(/\{\n\n\}/, "{\n}");
     } finally {

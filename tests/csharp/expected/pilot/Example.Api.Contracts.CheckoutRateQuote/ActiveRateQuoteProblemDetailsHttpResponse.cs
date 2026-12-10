@@ -4,6 +4,7 @@
 
 namespace Example.Api.Contracts.CheckoutRateQuote;
 
+[global::Example.Api.Contracts.ContractsOpenApi.WithoutNull("retryable")]
 [global::System.Text.Json.Serialization.JsonUnmappedMemberHandling(global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed partial class ActiveRateQuoteProblemDetailsHttpResponse
 {

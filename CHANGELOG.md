@@ -1,5 +1,8 @@
 # Changes
 
+**0.7.1**
+- **Breaking:** C#: the schema transformer is one class, `ContractsOpenApi` in the `cs-namespace-prefix` namespace (`Contracts` when there is none), instead of `<Service>OpenApi` for each service: an application registers all generated contracts with one call, and a contract added later needs no change of it. A generated type says itself which of its properties the transformer takes the null away from (`[ContractsOpenApi.WithoutNull("note")]`), so the class is the same file for every compile: contracts compiled together or one at a time into one directory need no registering and do not overwrite each other.
+
 **0.7.0**
 - New options `cs-output-dir`, `cs-namespace-prefix` and `cs-docs`: C# for ASP.NET Core and FastEndpoints. The types of the operations (closed models, enums of text, nullable and optional members, problem bodies) and, for each operation, its request, its results, and an endpoint base class that owns the route, the statuses and the OpenAPI description of the parameters, the body and the `x-*` extensions. See [The C# output](README.md#the-c-output). Unions of models, `@visibility`, response headers and some bodies are refused for now.
 

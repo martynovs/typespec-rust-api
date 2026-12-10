@@ -68,35 +68,38 @@ export function writeEndpoints(program: Program, writer: CSharpWriter, services:
   for (const svc of services) {
     writer.hintNamespace = svc.namespace;
     const csNs = writer.csNamespace(svc.namespace);
-    // (The models are listed as they are met, for the whole contract: a service has the ones its own operations added.)
-    const from = writer.models.length;
     for (const http of svc.operations) {
       const o = readOp(program, true, () => undefined, [], svc.namespace, http);
       writeOperation(program, writer, csNs, http, o);
     }
-    writeSchemas(writer, csNs, member(svc.namespace.name || "Api"), from);
   }
 }
 
 /**
- * The schema transformer of a service. C# says an optional property that is not nullable as `T?`, which ASP.NET Core writes as nullable: the transformer takes the null
- * away from each property the contract does not let be null, so the document states what the contract does.
+ * The schema transformer, `ContractsOpenApi`, which an application registers once with its OpenAPI options. C# says an optional property that is not nullable as `T?`, which
+ * ASP.NET Core writes as nullable: a generated type says which of its properties the transformer takes the null away from (`[ContractsOpenApi.WithoutNull("note")]`), so the
+ * document states what the contract does. The type holds it, and not a list in the transformer, so the file is the same whatever contracts were compiled together or one at a
+ * time into one directory: nothing is registered, and no compile writes what another one needs to know.
  */
-function writeSchemas(writer: CSharpWriter, csNs: string, service: string, from: number): void {
-  const models = writer.models.slice(from);
-  if (!models.length) return;
-  const name = `${service}OpenApi`;
+export function writeRegistry(writer: CSharpWriter): void {
+  const csNs = writer.registryNamespace;
+  const name = "ContractsOpenApi";
   writer.addFile(csNs, name, [
     `namespace ${csNs};`, "",
-    `/// <summary>What the schemas of the types of ${service} state and the C# types cannot: register it with the OpenAPI options of the application.</summary>`,
+    "/// <summary>What the schemas of the generated types state and the C# types cannot: register it once with the OpenAPI options of the application.</summary>",
     `public static class ${name}`, "{",
     "    public static void Configure(global::Microsoft.AspNetCore.OpenApi.OpenApiOptions options)", "    {",
     "        options.AddSchemaTransformer(Transform);", "    }", "",
+    "    /// <summary>On a generated type: a property the contract may leave out and does not let be null, which the schema of the type does not say may be null.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]",
+    "    public sealed class WithoutNullAttribute : global::System.Attribute", "    {",
+    "        public WithoutNullAttribute(string property)", "        {", "            Property = property;", "        }", "",
+    "        public string Property { get; }", "    }", "",
     `    private static global::System.Threading.Tasks.Task Transform(${OA}.OpenApiSchema schema, global::Microsoft.AspNetCore.OpenApi.OpenApiSchemaTransformerContext context, global::System.Threading.CancellationToken ct)`, "    {",
-    "        var type = context.JsonTypeInfo.Type;",
-    ...models.flatMap((m) => [`        if (type == typeof(${m.type}))`, "        {", ...m.unnull.map((p) => `            WithoutNull(schema, ${q(p)});`), "        }", ""]),
+    "        foreach (var attribute in global::System.Attribute.GetCustomAttributes(context.JsonTypeInfo.Type, typeof(WithoutNullAttribute)))", "        {",
+    "            StripNull(schema, ((WithoutNullAttribute)attribute).Property);", "        }", "",
     "        return global::System.Threading.Tasks.Task.CompletedTask;", "    }", "",
-    `    private static void WithoutNull(${OA}.OpenApiSchema schema, string property)`, "    {",
+    `    private static void StripNull(${OA}.OpenApiSchema schema, string property)`, "    {",
     `        if (schema.Properties is null || !schema.Properties.TryGetValue(property, out var value) || value is not ${OA}.OpenApiSchema current)`, "        {", "            return;", "        }", "",
     "        if (current.OneOf is { Count: 1 })", "        {", "            schema.Properties[property] = current.OneOf[0];", "            return;", "        }", "",
     `        if (current.Type is { } type)`, "        {", `            current.Type = type & ~${OA}.JsonSchemaType.Null;`, "        }", "    }", "}", "",
