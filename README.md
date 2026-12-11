@@ -2,12 +2,11 @@
 
 [![CI](https://github.com/martynovs/typespec-rust-api/actions/workflows/ci.yml/badge.svg)](https://github.com/martynovs/typespec-rust-api/actions/workflows/ci.yml)
 
-A [TypeSpec](https://typespec.io) emitter that writes the Rust of an API straight from its contract: **serde wire types**, an **axum server**, an
-**HTTP client**, an **[irpc](https://docs.rs/irpc) protocol** and the **OpenAPI document** (built with [utoipa](https://docs.rs/utoipa)). Choose what you need
-([Choosing what is written](#choosing-what-is-written)); one contract keeps them from drifting apart. No OpenAPI file in the middle.
-It also writes a **TypeScript client**: the wire types as [zod](https://zod.dev) schemas and a [ky](https://github.com/sindresorhus/ky) client that checks every request and
-response against them ([The TypeScript client](#the-typescript-client)).
-(Formerly `@martynovs/typespec-axum`, which wrote the types and the axum server.)
+Generate Rust, TypeScript, and C# directly from one [TypeSpec](https://typespec.io) contract. [Choose the outputs you need](#choosing-what-is-written); no intermediate OpenAPI file is required.
+
+- **Rust:** serde wire types, an axum server, an HTTP client, an [irpc](https://docs.rs/irpc) protocol, and OpenAPI built with [utoipa](https://docs.rs/utoipa).
+- **TypeScript:** a [ky](https://github.com/sindresorhus/ky) client that validates requests and responses with [Zod](https://zod.dev) schemas. See [The TypeScript client](#the-typescript-client).
+- **C#:** models, request types, typed results, and endpoint base classes for ASP.NET Core with [FastEndpoints](https://fast-endpoints.com), plus OpenAPI schema and operation metadata. See [The C# output](#the-c-output).
 
 ```
 main.tsp ──tsp compile──▶ types.rs    serde types, one per model, enum, union and scalar (+ utoipa schemas)
@@ -17,7 +16,10 @@ main.tsp ──tsp compile──▶ types.rs    serde types, one per model, enum
                           schemas.ts  the wire types as zod schemas, and their TypeScript types                                   (ts-output-dir)
                           client.ts   a ky client: a typed method per operation, event streams                                    (ts-output-dir)
                           utils.ts    the errors it throws, and what it writes requests and reads responses with                 (ts-output-dir)
+                          *.cs        models, request/result types, endpoint base classes, and OpenAPI helpers                   (cs-output-dir)
 ```
+
+The Rust server in particular:
 
 - **The contract is the router.** Each operation becomes a trait with one method that returns the handler, or `None` when the node
   cannot serve it (the route is then not mounted). Implement the traits, call `mount`.
@@ -33,6 +35,8 @@ main.tsp ──tsp compile──▶ types.rs    serde types, one per model, enum
 ```sh
 npm install --save-dev @martynovs/typespec-rust-api @typespec/compiler @typespec/http @typespec/openapi @typespec/streams @typespec/events @typespec/sse
 ```
+
+Set the output directory for each language you want. The example below sets up Rust; for the other targets, see [TypeScript](#the-typescript-client) or [C#](#the-c-output).
 
 ```yaml
 # tspconfig.yaml
@@ -71,11 +75,14 @@ utoipa = "6"            # not with `document: none`
 
 | File | When | Option |
 |---|---|---|
-| `types.rs` | always: the serde wire types of the contract | `document` (the utoipa schemas; `none` for none), `type-map`, `derive-eq` |
-| `axum.rs` | the endpoints, by default | `server: false` leaves it out |
-| `client.rs` | `client: true` | `client-reqwest`, `client-max-body-bytes`, `client-path` |
-| `irpc.rs` | `irpc: true` (needs `client`) | |
-| `schemas.ts`, `client.ts`, `utils.ts` | `ts-output-dir` (the last two when the contract has a service) | `ts-output-dir` without `rust-output-dir` leaves the Rust files out (and refuses the options that are for them) |
+| `types.rs` | `rust-output-dir` | `document` (the utoipa schemas; `none` for none), `type-map`, `derive-eq` |
+| `axum.rs` | `rust-output-dir`, by default | `server: false` leaves it out |
+| `client.rs` | `rust-output-dir` and `client: true` | `client-reqwest`, `client-max-body-bytes`, `client-path` |
+| `irpc.rs` | `rust-output-dir` and `irpc: true` (needs `client`) | |
+| `schemas.ts`, `client.ts`, `utils.ts` | `ts-output-dir` (the last two when the contract has a service) | `ts-utils-dir` can move `utils.ts` to a shared directory |
+| `<namespace>/*.cs` | `cs-output-dir` | `cs-namespace-prefix`, `cs-docs` |
+
+Set at least one of `rust-output-dir`, `ts-output-dir`, and `cs-output-dir`. You can set more than one in the same compile; each target writes to its own directory. `emitter-output-dir` is not used by this emitter.
 
 So `server: false` with `client: true` is a client (and with `irpc: true` an irpc client and server) with no axum in it; `server: false` alone writes the types only.
 `server: false` needs `document: none` (the document is the server's), and refuses the options of the server (`reject-with`, `refusal-type`, `extension-expr`).
@@ -203,11 +210,10 @@ options:
     # rust-output-dir: "{project-root}/server/src/generated"   # the Rust files too, in a directory of their own
 ```
 
-A directory asked for is a language asked for: `rust-output-dir` writes the Rust files and `ts-output-dir` the TypeScript ones, each to its own directory, and the emitter's `emitter-output-dir` is not used.
+When only `ts-output-dir` is set, no Rust or C# is generated. To generate C# in the same compile, also set `cs-output-dir`.
 With neither the emit is refused (a relative path is from the project root, and `{project-root}` and `{output-dir}` are filled in).
 
-The two sets of writers refuse different contracts (`@encode` and a binary refusal are the TypeScript writers' to refuse): the emit is all or nothing, so with both directories
-such a contract writes no Rust either. To keep the Rust files, write the TypeScript client from a tspconfig of its own, with `ts-output-dir` alone.
+Targets support different contract features, and an error in one target stops the whole emit. For example, TypeScript refuses `@encode` and binary refusals. To generate Rust or C# independently of TypeScript, put `ts-output-dir` in a separate `tspconfig.yaml` and compile each configuration separately.
 
 The generated files import [`zod`](https://zod.dev) (v4) and [`ky`](https://github.com/sindresorhus/ky) (v2), which the project installs: `npm install zod ky`.
 They are plain ES modules (`erasableSyntaxOnly`-clean, strict-clean, nothing unused), written with `.js` import specifiers. They need TypeScript's `lib` of ES2022 or later
@@ -298,8 +304,22 @@ the keys that variant does not list. A model with `@discriminator` is its own pr
 
 `cs-output-dir` writes C# for ASP.NET Core with [FastEndpoints](https://fast-endpoints.com): the types of the operations, and for each operation the request, the results it may answer with, and the endpoint base class that owns the route and the statuses. The application's endpoint inherits the base class and gives what the contract does not say (who may call it, the handler), so a change of the contract that the endpoint does not follow does not build.
 
-```sh
-tsp compile . --option "@martynovs/typespec-rust-api.cs-output-dir=src/Generated" --option "@martynovs/typespec-rust-api.cs-namespace-prefix=MyApp.Contracts"
+```yaml
+# tspconfig.yaml
+emit:
+  - "@martynovs/typespec-rust-api"
+options:
+  "@martynovs/typespec-rust-api":
+    cs-output-dir: "{project-root}/src/Generated"
+    cs-namespace-prefix: "MyApp.Contracts"
+```
+
+Run `npx tsp compile .` after installing the emitter and TypeSpec dependencies from [Quick start](#quick-start). This configuration generates only C#. The integration tests use .NET 10 and FastEndpoints 8.2.0.
+
+Implement each endpoint by extending its generated base class and overriding `ConfigureAccess()` and `AnswerAsync()`. If your application exposes an OpenAPI document, register the generated transformers once:
+
+```csharp
+builder.Services.AddOpenApi(MyApp.Contracts.ContractsOpenApi.Configure);
 ```
 
 Contracts can be compiled together (an entry file that imports them all) or one at a time into one directory: a type that is written twice is written the same, and the registry is the same file each time. One file for each type, `<namespace>/<Name>.cs`; a type that several contracts share (a namespace outside the `@service` one) keeps its own namespace and is written, the same, by each contract that uses it.
@@ -313,7 +333,7 @@ Contracts can be compiled together (an entry file that imports them all) or one 
 | a union of models | a sum type: an abstract record with a nested record for each variant, and a converter. A `@discriminated` union is read by its tag (envelope `none`, or `{tag, value}`); another is read as the one variant a value fits (unknown properties, mismatched literals and quoted numbers in numeric fields do not match; a value that fits none or more than one is refused; a plain `string`, number or `boolean` takes the literals, enums and date-like scalars beside it, so `"a" | "b" | string` is a `string`, and two plain numbers such as `int32 | int64` take the same values and are refused). This does not change numeric coercion for standalone models. OpenAPI shows the wire cases as `oneOf`, with references for recursive edges. A union property, array item, or dictionary value accepts JSON `null` only if that use explicitly allows it |
 | `@visibility` | a class for each visibility the model is used under: `Pet` for what a response holds, `PetCreate`, `PetUpdate`, `PetCreateOrUpdate` for requests |
 | a scalar that extends nothing, with `@extension`s | the JSON Schema they state: `oneOf` of text formats is `string`, `oneOf` of types of the contract (with a `discriminator` and its `mapping`) a sum type, `allOf` a class that holds the properties of every part, `oneOf` of objects written in place a sum type told apart by their `const` property |
-| an operation | `<Op>Request` (what FastEndpoints binds: `[RouteParam]`, `[QueryParam]`, `[FromHeader]`, `[FromBody]`), `<Op>Result` (one variant for each status, a range of statuses and a binary answer too, and one for each media type when a status lists a body for each; `StatusCode`, `ToHttpResult()`), `<Op>EndpointBase` (the route, the OpenAPI description of its parameters, body, statuses and `x-*` extensions, `ConfigureAccess()`, `AnswerAsync()`, `SendAnswerAsync()`). The variant of a status has a member for each response header (a header with one fixed text is sent by the result itself, and is not one), and a `text/*` body is a `string`. |
+| an operation | `<Op>Request` (what FastEndpoints binds: `[RouteParam]`, `[QueryParam]`, `[FromHeader]`, `[FromBody]`; operations with no request members use `FastEndpoints.EmptyRequest`), `<Op>Result` (one variant for each status, a range of statuses and a binary answer too, and one for each media type when a status lists a body for each; `StatusCode`, `ToHttpResult()`), `<Op>EndpointBase` (the route, the OpenAPI description of its parameters, body, statuses and `x-*` extensions, `ConfigureAccess()`, `AnswerAsync()`, `SendAnswerAsync()`). The variant of a status has a member for each response header (a header with one fixed text is sent by the result itself, and is not one), and a `text/*` body is a `string`. |
 | the program | `ContractsOpenApi.Configure(options)` in the `cs-namespace-prefix` namespace (`Contracts` when there is none): one schema transformer for every generated type, to register once with the application's `OpenApiOptions`; a type says itself which of its properties it takes the null from, with `[ContractsOpenApi.WithoutNull("name")]` |
 
 `cs-namespace-prefix` (dot-separated C# names, none a keyword) is put before the namespace of a contract's own types. `cs-docs: false` leaves the descriptions of the contract out of the documentation comments. A template instance is named by its arguments (`PageOfFoo`; `BoxOfFooOrNull` for a union written in place), an argument from another namespace than the template's says it (`BoxOfAloneACommonItem`), and only an argument that is a model written in place (`Anon` and a hash of its shape), or a name past 120 characters, has a hash.
@@ -491,7 +511,10 @@ shape under different parameter names (`/pets/{id}` and `/pets/{petId}`) on rout
 | `max-json-depth` | `32` (at most `128`) | A JSON body that nests deeper (`{` and `[` outside strings) is refused (see `reject-with`) before it is parsed. |
 | `document` | `derived` | `derived`: the document is what utoipa's derives write. `typespec`: schemas written by hand to follow `@typespec/openapi3` more closely (enums as `oneOf` per member when `enum-strategy: annotated`, `format: uint8`, ...). `none`: no document: no `ApiDoc`, no `document()`, no `ToSchema`, no `#[utoipa::path]`, and the generated code does not use utoipa, so it is not a dependency. |
 | `enum-strategy` | `default` | With `document: typespec`, how an enum is written, as `@typespec/openapi3`'s option of the name: `default`, one `enum` of its values; `annotated`, a `oneOf` of `const` members with their `@summary` as `title` and their doc as `description` (OpenAPI 3.1). utoipa holds no `const`, so an annotated enum is put into the finished document as it is, and the schema of the type itself stays a plain `enum`. |
-| `rust-output-dir` | none | Where the Rust files go: setting it writes them. At least one of this and `ts-output-dir` is needed (`emitter-output-dir` is not used). Without it the options that are only for the Rust files (all but `ts-output-dir`, `client-max-body-bytes` and `untyped-responses`) are refused. |
+| `rust-output-dir` | none | Where the Rust files go. Without it, Rust-only options are refused. |
+| `cs-output-dir` | none | Where the C# files go. See [The C# output](#the-c-output). |
+| `cs-namespace-prefix` | none | A dot-separated C# namespace prefix for service types. Requires `cs-output-dir`. |
+| `cs-docs` | `true` | Set to `false` to omit contract prose from generated C# documentation comments. Requires `cs-output-dir`. |
 | `skip-unsupported-operations` | `false` | With `ts-output-dir` or `cs-output-dir`: an operation the TypeScript or the C# writers cannot carry is left out, with a warning that names it and says why, instead of failing the emit (so one export or webhook does not block the rest of a contract). The types a left-out C# operation had begun are not written in that compile. The TypeScript and C# emitters do not reconcile old output files. For releases, emit all current inputs into a fresh staging directory, validate that tree, and replace only the generated-only tree you own. Compiling over old output can leave a skipped or removed C# endpoint in the build. |
 | `ts-utils-dir` | beside `client.ts` | Where `utils.ts` (the errors and helpers every client imports: the same file for every contract) goes, so that contracts written to directories of their own share one: each `client.ts` imports it by a relative path (`../shared/utils.js`), and only this directory has the file. Needs `ts-output-dir`; use the same directory, and one version of the emitter, for every contract. |
 | `ts-output-dir` | none | Where `schemas.ts`, `client.ts` and `utils.ts` go: setting it writes them (see [The TypeScript client](#the-typescript-client)). `client-max-body-bytes` and `untyped-responses` apply to it too. |
@@ -549,10 +572,9 @@ gap and was checked on a 241-schema contract; these remain:
 - Parameter defaults and the schemas of response headers (always a string) are not written.
 - `@useAuth`, `@server` and security schemes are not carried into the document; `@tag` and `#deprecated` are.
 
-## Not (yet) covered
+## Rust limitations
 
-There is no other web framework: `Parts` and the handler traits are plain `http`, only `run`
-and `mount` are axum's. Discriminated unions (`@discriminator`) are not written specially.
+The Rust server target is axum: `Parts` and the handler traits are plain `http`, but `run` and `mount` are specific to axum. The Rust emitter does not treat `@discriminator` specially.
 
 ## Development
 
@@ -561,6 +583,7 @@ bun install
 just test       # build, regenerate examples/pets, run its tests (needs rustfmt and cargo)
 just typescript # the TypeScript client of the pet store and of a wide contract: type-checked (strict) and run against stand-in servers; what it refuses
 just typescript-server # the same clients against the real servers of examples/pets and examples/forms, which also reads the forms and files they write (needs cargo)
+just csharp     # check the generated C#, then test HTTP and OpenAPI against FastEndpoints (needs .NET 10)
 just probes     # compile tests/probes: contracts that must be emitted and built, or refused with a named diagnostic
 just check      # fail when the committed generated files are not what the emitter writes
 just webauthn   # the real webauthn-rs-proto types as the bodies and answers of a generated server (needs the crate from crates.io)
