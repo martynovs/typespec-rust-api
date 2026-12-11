@@ -792,7 +792,7 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     `namespace ${csNs};`, "",
     `/// <summary>What the handler of ${route} answers with: one variant for each ${multipleMedia ? "status and response form" : "status"} the contract lists.</summary>`,
     `public abstract record ${result}`, "{", `    private ${result}()`, "    {", "    }", "",
-    "    /// <summary>The statuses the contract lists: the handler answers with one of them. The endpoint itself also answers 400, with no body, to a request that lacks a query parameter or a header the contract requires, has a header that is not the one it fixes, or a body that is not the literal it states: the contract lists that 400 only if it lists 400.</summary>",
+    "    /// <summary>The response statuses declared by the contract. When a generated request check rejects a request before the handler runs, its matching hook determines the response.</summary>",
     `    public static global::System.Collections.Generic.IReadOnlyList<int> Statuses { get; } = [${[...listed].sort((a, b) => a - b).reduce<string[]>((parts, start, i, codes) => {
       if (!anyRanges) { parts.push(String(start)); return parts; }
       if (codes[i - 1] === start - 1) return parts;
@@ -913,15 +913,6 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
   }
   const requestLiteral = bodyCode?.literal;
   const invalidRequestItems = invalidUnionItems(bodyCode?.items, "request.Body");
-  if (fixed.length || required.length || enumChecks.length || requestLiteral !== undefined || invalidRequestItems) {
-    const badRequest = active.find((g) => g.status <= 400 && g.last >= 400);
-    const key = badRequest?.variants[0].keys.includes("4XX") ? "4XX" : "400";
-    if (required.length) answerLines.push(`                EnsureResponse(operation, ${q(key)}).Description += " A request that lacks a required query parameter or header is rejected with HTTP 400.";`);
-    if (enumChecks.length) answerLines.push(`                EnsureResponse(operation, ${q(key)}).Description += " A parameter that is not one of the values the contract lists is rejected with HTTP 400.";`);
-    if (fixed.length) answerLines.push(`                EnsureResponse(operation, ${q(key)}).Description += " A missing or incorrect fixed request header is rejected with HTTP 400.";`);
-    if (requestLiteral !== undefined) answerLines.push(`                EnsureResponse(operation, ${q(key)}).Description += " A request body that does not match the literal is rejected with HTTP 400.";`);
-    if (invalidRequestItems) answerLines.push(`                EnsureResponse(operation, ${q(key)}).Description += " A null entry in a non-nullable union collection is rejected with HTTP 400.";`);
-  }
   // ASP.NET adds a default 200 when no exact response metadata was registered, including range-only operations.
   if (!produces.length) answerLines.unshift('                operation.Responses?.Remove("200");');
   const needsTransformer = extensions.length > 0 || specs.length > 0 || !!bodyCode || headerLines.length > 0 || answerLines.length > 0;

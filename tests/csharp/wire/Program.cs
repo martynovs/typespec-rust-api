@@ -248,7 +248,11 @@ Check(api.GetProperty("operationId").GetString() == "api", "operation id reserve
 var fixedHeader = api.GetProperty("parameters").EnumerateArray().Single(p => p.GetProperty("name").GetString() == "X-Widget-Mode");
 Check(fixedHeader.GetProperty("required").GetBoolean() && fixedHeader.GetProperty("schema").GetProperty("enum")[0].GetString() == "sample", "fixed header schema");
 var responses = api.GetProperty("responses");
-Check(responses.TryGetProperty("400", out _), "document fixed-header rejection");
+Check(!responses.TryGetProperty("400", out _), "the document does not invent a 400 the contract does not list");
+var declaredBadRequest = paths.GetProperty("/phases/{phase}").GetProperty("get").GetProperty("responses").GetProperty("400");
+Check(declaredBadRequest.GetProperty("description").GetString() == "Bad Request" &&
+    declaredBadRequest.GetProperty("content").GetProperty("application/json").TryGetProperty("schema", out _),
+    "the declared 400 keeps its JSON body without invented request-validation prose");
 var ok = responses.GetProperty("200");
 Check(ok.GetProperty("content").EnumerateObject().Select(p => p.Name).ToHashSet().SetEquals(["application/json", "text/plain"]), "both success media in OpenAPI");
 var okHeaders = ok.GetProperty("headers");

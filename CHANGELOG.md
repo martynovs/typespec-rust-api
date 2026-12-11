@@ -1,5 +1,8 @@
 # Changes
 
+**0.8.4**
+- C#: generated OpenAPI no longer adds an undeclared `400` response or appends request-validation prose to a declared response. The `Statuses` summary distinguishes contract statuses from responses sent by generated request-rejection hooks.
+
 **0.8.3**
 - **Breaking:** C#: operations with no bound parameters and no body use `global::FastEndpoints.EmptyRequest` in place of the generated `<Operation>Request`. FastEndpoints.OpenApi cannot describe a custom request DTO without public properties. Regenerate into a clean output directory (or remove the obsolete request classes and `EmptyBinder`), and change each affected override to `protected override Task<OperationResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct)` with the operation's generated result type.
 - C#: query and property defaults appear in OpenAPI without changing binding or initialization. Defaults preserve exact JSON numbers (including numeric constants), enum wire values, arrays, and objects. Nested values use the same visibility, HTTP projection, encoded names, and discriminator envelopes as generated DTOs. A default is omitted if it would expose a visible `@secret` value, including through a constant whose source model is secret by inheritance or composition before assignment to a public type. Defaults with unverifiable source provenance or wire values are also omitted (for example, `now()`, incompatible scalar encodings, or ambiguous unions). Static `plainTime` values such as `12:34` are normalized for `TimeOnly`; offsets and unsupported precision are omitted. Microsoft.OpenApi 2.0 omits an explicit `default: null` when writing the document.

@@ -32,7 +32,6 @@ public abstract class ReadNeedsEndpointBase : global::FastEndpoints.Endpoint<Rea
                 SetParameter(operation, "X-Needed", global::Microsoft.OpenApi.ParameterLocation.Header, true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String });
                 EnsureResponse(operation, "2XX");
                 SetResponseContent(operation, "application/json", await context.GetOrCreateSchemaAsync(typeof(global::Example.Contracts.Common.PublicCheckoutRevisionHttpResponse), null, ct), "2XX");
-                EnsureResponse(operation, "400").Description += " A request that lacks a required query parameter or header is rejected with HTTP 400.";
                 SetResponseHeader(operation, "X-Opt", false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, Enum = [global::System.Text.Json.Nodes.JsonValue.Create("yes")!] }, "200");
             });
             ConfigureDescription(builder);

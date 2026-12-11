@@ -11,7 +11,7 @@ public abstract record ReadLogoResult
     {
     }
 
-    /// <summary>The statuses the contract lists: the handler answers with one of them. The endpoint itself also answers 400, with no body, to a request that lacks a query parameter or a header the contract requires, has a header that is not the one it fixes, or a body that is not the literal it states: the contract lists that 400 only if it lists 400.</summary>
+    /// <summary>The response statuses declared by the contract. When a generated request check rejects a request before the handler runs, its matching hook determines the response.</summary>
     public static global::System.Collections.Generic.IReadOnlyList<int> Statuses { get; } = [200];
 
     /// <summary>The HTTP answer for this result: its status, its content type and its body.</summary>

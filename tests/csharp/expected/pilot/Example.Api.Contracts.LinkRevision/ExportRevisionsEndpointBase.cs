@@ -31,7 +31,6 @@ public abstract class ExportRevisionsEndpointBase : global::FastEndpoints.Endpoi
                 SetParameter(operation, "publicId", global::Microsoft.OpenApi.ParameterLocation.Path, true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String });
                 SetParameter(operation, "since", global::Microsoft.OpenApi.ParameterLocation.Query, false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, Format = "date-time" });
                 SetParameter(operation, "X-Mode", global::Microsoft.OpenApi.ParameterLocation.Header, false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, Enum = [global::System.Text.Json.Nodes.JsonValue.Create("include")!] });
-                EnsureResponse(operation, "400").Description += " A parameter that is not one of the values the contract lists is rejected with HTTP 400.";
                 await global::System.Threading.Tasks.Task.CompletedTask;
             });
             ConfigureDescription(builder);
@@ -83,19 +82,5 @@ public abstract class ExportRevisionsEndpointBase : global::FastEndpoints.Endpoi
 
         parameter.Required = required;
         parameter.Schema = schema;
-    }
-
-    private static global::Microsoft.OpenApi.OpenApiResponse EnsureResponse(global::Microsoft.OpenApi.OpenApiOperation operation, string key)
-    {
-        operation.Responses ??= new global::Microsoft.OpenApi.OpenApiResponses();
-        if (operation.Responses.TryGetValue(key, out var found) && found is global::Microsoft.OpenApi.OpenApiResponse existing)
-        {
-            return existing;
-        }
-
-        var reason = int.TryParse(key, out var status) ? global::Microsoft.AspNetCore.WebUtilities.ReasonPhrases.GetReasonPhrase(status) : string.Empty;
-        var response = new global::Microsoft.OpenApi.OpenApiResponse { Description = reason.Length == 0 ? $"HTTP {key}" : reason };
-        operation.Responses[key] = response;
-        return response;
     }
 }
