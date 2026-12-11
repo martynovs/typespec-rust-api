@@ -905,6 +905,10 @@ export class CSharpWriter {
       minLength: schema.minLength, maxLength: schema.maxLength, pattern: schema.pattern, format: schema.format, minItems: schema.minItems, maxItems: schema.maxItems,
       min: schema.minimum, max: schema.maximum, minX: schema.exclusiveMinimum, maxX: schema.exclusiveMaximum,
     }, type));
+    if (type.kind === "string" && type.code === "string" && typeof schema.format === "string") {
+      this.registryUsed = true;
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Format(${q(schema.format)})]`);
+    }
     return this.modelProperty(doc, attrs, type, n, optional, nullable);
   }
 
@@ -1075,6 +1079,12 @@ export class CSharpWriter {
     if (optional) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.WhenWritingNull)]`);
     else if (nullable) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.Never)]`);
     attrs.push(...this.constraints(p, type));
+    // C# has no type for `uuid`, `uri` or `email`: the property is text, and the schema of the property states the format.
+    const format = type.kind === "string" && type.code === "string" ? this.limits(p, type).format : undefined;
+    if (format !== undefined) {
+      this.registryUsed = true;
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Format(${q(format)})]`);
+    }
     return this.modelProperty(doc, attrs, type, n, optional, nullable);
   }
 

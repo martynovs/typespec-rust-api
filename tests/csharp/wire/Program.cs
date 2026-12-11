@@ -409,6 +409,10 @@ Check((await Phases("/pathlit/3/true")).Status == HttpStatusCode.BadRequest && (
 using var wrongMode = new HttpRequestMessage(HttpMethod.Get, "/phases/done?required=done");
 wrongMode.Headers.Add("X-Mode", "exclude");
 Check((await client.SendAsync(wrongMode)).StatusCode == HttpStatusCode.BadRequest, "an optional literal header with another value is refused");
+var ticket = schemas.EnumerateObject().Single(item => item.Name.EndsWith("Ticket", StringComparison.Ordinal)).Value.GetProperty("properties");
+Check(ticket.GetProperty("id").GetProperty("format").GetString() == "uuid" && ticket.GetProperty("link").GetProperty("format").GetString() == "uri" &&
+    ticket.GetProperty("contact").GetProperty("format").GetString() == "email" && ticket.GetProperty("contact").GetProperty("maxLength").GetInt32() == 100,
+    "a property that is text with a format says the format in its schema, with the limits it has");
 Console.WriteLine("wire and OpenAPI regressions passed");
 
 public sealed class NeedsEndpoint : NeedsEndpointBase
@@ -601,4 +605,10 @@ public sealed class PathLitEndpoint : PathLitEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
     protected override Task<PathLitResult> AnswerAsync(PathLitRequest request, CancellationToken ct) => Task.FromResult<PathLitResult>(new PathLitResult.Ok(new Reading { N = 1 }));
+}
+
+public sealed class TicketEndpoint : TicketEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<TicketResult> AnswerAsync(TicketRequest request, CancellationToken ct) => Task.FromResult<TicketResult>(new TicketResult.Ok(request.Body!));
 }

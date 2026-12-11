@@ -185,3 +185,11 @@ enum Phase { first: "in-progress", second: "done" }
 
 /** Path parameters of one number and of one boolean literal. */
 @route("/pathlit/{ver}/{on}") @get op pathLit(@path ver: 2, @path on: true): { @statusCode _: 200; @body body: Reading };
+
+// Text with a format the contract states: C# has no type for it, so the schema of the property says it.
+model Ticket {
+  @format("uuid") id: string;
+  @format("uri") link?: string;
+  @format("email") @maxLength(100) contact: string | null;
+}
+@route("/tickets") @post op ticket(@body body: Ticket): { @statusCode _: 200; @body body: Ticket };

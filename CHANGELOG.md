@@ -1,5 +1,8 @@
 # Changes
 
+**0.8.2**
+- C#: a property that is text with a format the contract states (`@format("uuid")`, `uri`, `email`, ...) carries it: the generated property has `[ContractsOpenApi.Format("uuid")]` and the schema transformer writes it into the schema of the property, so the document says what the contract says (it said only `type: string`, as C# has no type for the format). A format of a list's items is not carried yet.
+
 **0.8.1**
 - C#: the helper classes of the generated results, converters and attributes (`JsonAnswer<T>`, `BinaryAnswer`, `LiteralNumber`, `UnionCaseAttribute`, ...) write their constructors and fields out instead of primary constructors, for a project that forbids primary constructors. `tests/csharp/run.sh` fails if a generated class or struct has one.
 

@@ -25,6 +25,18 @@ public static class ContractsOpenApi
         public string Property { get; }
     }
 
+    /// <summary>On a property that is text with a format the contract states (<c>uuid</c>, <c>uri</c>, <c>email</c>): the schema of the property says it, as C# has no type that does.</summary>
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class FormatAttribute : global::System.Attribute
+    {
+        public FormatAttribute(string value)
+        {
+            Value = value;
+        }
+
+        public string Value { get; }
+    }
+
     [global::System.AttributeUsage(global::System.AttributeTargets.Class)]
     public sealed class UnionTagAttribute : global::System.Attribute
     {
@@ -173,6 +185,11 @@ public static class ContractsOpenApi
         {
             schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();
             schema.Metadata["typespec-without-null"] = unnull;
+        }
+
+        if (context.JsonPropertyInfo?.AttributeProvider?.GetCustomAttributes(typeof(FormatAttribute), inherit: false) is [FormatAttribute format])
+        {
+            schema.Format = format.Value;
         }
 
         if (context.JsonPropertyInfo?.AttributeProvider?.GetCustomAttributes(typeof(LiteralAttribute), inherit: false) is [LiteralAttribute literal])
