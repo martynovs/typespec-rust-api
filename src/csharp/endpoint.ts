@@ -4,8 +4,9 @@ import { resolveRequestVisibility, Visibility, type HttpOperation, type HttpPayl
 import { getExtensions } from "@typespec/openapi";
 import { Refusal } from "../config.js";
 import { binaryBody, elementType, encodeIsTheHeaders, isArray, operationIdOf, readBody, readParameters } from "../typescript/contract.js";
-import { invalidUnionItems, isNullable, isTaggedUnion, literalMismatch, literalOf, unionItems, type CSharpWriter, type Limits, type Ref } from "./types.js";
+import { invalidUnionItems, isNullable, literalMismatch, literalOf, unionItems, type CSharpWriter, type Limits, type Ref } from "./types.js";
 import { member, q, xmlDoc } from "./names.js";
+import { isTaggedUnion } from "./discriminator.js";
 
 const FE = "global::FastEndpoints";
 const OA = "global::Microsoft.OpenApi";
@@ -14,27 +15,28 @@ const OA = "global::Microsoft.OpenApi";
 interface ParamSpec { name: string; location: "Path" | "Query" | "Header"; required: boolean; schema: string }
 
 /** The OpenApiSchema of a parameter, as C# code: its type, its format and the limits the contract states. */
-function schemaCode(ref: Ref, l: Limits, where: string): string {
+function schemaCode(ref: Ref, l: Limits, where: string, defaultJson?: string, nullable = false): string {
   const fields: string[] = [];
+  const nullType = nullable ? ` | ${OA}.JsonSchemaType.Null` : "";
+  const nullEnum = nullable ? ", null!" : "";
+  if (defaultJson !== undefined) fields.push(`Default = global::System.Text.Json.Nodes.JsonNode.Parse(${q(defaultJson)})`);
   if (ref.kind === "array" && ref.item) {
-    fields.push(`Type = ${OA}.JsonSchemaType.Array`, `Items = ${schemaCode(ref.item, {}, where)}`);
+    fields.push(`Type = ${OA}.JsonSchemaType.Array${nullType}`, `Items = ${schemaCode(ref.item, {}, where)}`);
     if (l.minItems !== undefined) fields.push(`MinItems = ${l.minItems}`);
     if (l.maxItems !== undefined) fields.push(`MaxItems = ${l.maxItems}`);
   } else {
     const j = ref.json;
     if (!j) throw new Refusal(`${where}: a parameter of the type ${ref.code} is not generated to C# yet: only text, numbers, booleans, enums and lists of them`);
-    fields.push(`Type = ${OA}.JsonSchemaType.${j.type[0].toUpperCase()}${j.type.slice(1)}`);
+    fields.push(`Type = ${OA}.JsonSchemaType.${j.type[0].toUpperCase()}${j.type.slice(1)}${nullType}`);
     const format = l.format ?? j.format;
     if (format) fields.push(`Format = ${q(format)}`);
-    if (j.values) fields.push(`Enum = [${j.values.map((v) => `global::System.Text.Json.Nodes.JsonValue.Create(${q(v)})!`).join(", ")}]`);
-    else if (ref.literal !== undefined) fields.push(`Enum = [global::System.Text.Json.Nodes.JsonNode.Parse(${q(JSON.stringify(ref.literal))})!]`);
+    if (j.values) fields.push(`Enum = [${j.values.map((v) => `global::System.Text.Json.Nodes.JsonValue.Create(${q(v)})!`).join(", ")}${nullEnum}]`);
+    else if (ref.literal !== undefined) fields.push(`Enum = [global::System.Text.Json.Nodes.JsonNode.Parse(${q(JSON.stringify(ref.literal))})!${nullEnum}]`);
     if (l.minLength !== undefined) fields.push(`MinLength = ${l.minLength}`);
     if (l.maxLength !== undefined) fields.push(`MaxLength = ${l.maxLength}`);
     if (l.pattern !== undefined) fields.push(`Pattern = ${q(l.pattern)}`);
-    if (l.min !== undefined) fields.push(`Minimum = ${q(String(l.min))}`);
-    if (l.max !== undefined) fields.push(`Maximum = ${q(String(l.max))}`);
-    if (l.minX !== undefined) fields.push(`ExclusiveMinimum = ${q(String(l.minX))}`);
-    if (l.maxX !== undefined) fields.push(`ExclusiveMaximum = ${q(String(l.maxX))}`);
+    if (l.lower) fields.push(`${l.lower.exclusive ? "ExclusiveMinimum" : "Minimum"} = ${q(String(l.lower.value))}`);
+    if (l.upper) fields.push(`${l.upper.exclusive ? "ExclusiveMaximum" : "Maximum"} = ${q(String(l.upper.value))}`);
   }
   return `new ${OA}.OpenApiSchema { ${fields.join(", ")} }`;
 }
@@ -88,7 +90,7 @@ function headerSpec(writer: CSharpWriter, route: string, status: number, hint: s
   // So does one that states one number or one boolean (`@header("X-N") n: 3`): it is sent as it is written, and the handler does not give it.
   if ((typeof ref.literal === "number" || typeof ref.literal === "boolean") && !h.repeated && !h.optional) {
     const text = String(ref.literal);
-    return { name: h.name, prop, type: "string", optional: false, repeated: false, json: ref.json, value: q(text), schema: schemaCode(ref, {}, where), fixed: text };
+    return { name: h.name, prop, type: "string", optional: false, repeated: false, json: ref.json, value: q(text), schema: schemaCode(ref, writer.limits(h.target, ref, where), where), fixed: text };
   }
   const j = ref.json;
   // (A date in a header is an HTTP date, which is not what the body's ISO text says.)
@@ -110,7 +112,7 @@ function headerSpec(writer: CSharpWriter, route: string, status: number, hint: s
     : optionalOne(v);
   const value = h.repeated ? (h.optional ? `${v} is null ? ${separate ? "default" : "null"} : ${list}` : list) : h.optional ? optionalValue : one(v);
   const forSchema: Ref = h.repeated ? { code: csType, value: false, kind: "array", item: ref } : ref;
-  return { name: h.name, prop, type: csType, optional: h.optional, repeated: h.repeated, json: j, value, schema: schemaCode(forSchema, writer.limits(h.target, forSchema), where) };
+  return { name: h.name, prop, type: csType, optional: h.optional, repeated: h.repeated, json: j, value, schema: schemaCode(forSchema, writer.limits(h.target, forSchema, where), where) };
 }
 
 interface Variant {
@@ -193,6 +195,21 @@ export function writeRegistry(writer: CSharpWriter): void {
     "    public sealed class FormatAttribute : global::System.Attribute", "    {",
     "        public FormatAttribute(string value)", "        {", "            Value = value;", "        }", "",
     "        public string Value { get; }", "    }", "",
+    "    /// <summary>The declared schema bounds when CLR validation clips them to its integral domain.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class RangeBoundsAttribute : global::System.Attribute", "    {",
+    "        public RangeBoundsAttribute(string? lower, bool lowerExclusive, string? upper, bool upperExclusive)", "        {",
+    "            Lower = lower;", "            LowerExclusive = lowerExclusive;", "            Upper = upper;", "            UpperExclusive = upperExclusive;", "        }", "",
+    "        public string? Lower { get; }", "        public bool LowerExclusive { get; }", "        public string? Upper { get; }", "        public bool UpperExclusive { get; }", "    }", "",
+    "    /// <summary>A schema default in its JSON wire representation; it does not initialize the property.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class DefaultJsonAttribute : global::System.Attribute", "    {",
+    "        public DefaultJsonAttribute(string json)", "        {", "            Json = json;", "        }", "",
+    "        public string Json { get; }", "    }", "",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class NullableEnumAttribute : global::System.Attribute", "    {",
+    "        public NullableEnumAttribute(string json)", "        {", "            Json = json;", "        }", "",
+    "        public string Json { get; }", "    }", "",
     "    [global::System.AttributeUsage(global::System.AttributeTargets.Class)]",
     "    public sealed class UnionTagAttribute : global::System.Attribute", "    {",
     "        public UnionTagAttribute(string property, string? payload)", "        {", "            Property = property;", "            Payload = payload;", "        }", "",
@@ -251,7 +268,8 @@ export function writeRegistry(writer: CSharpWriter): void {
     "            StrictOptions.GetValue(options, source => new global::System.Text.Json.JsonSerializerOptions(source)", "            {",
     "                NumberHandling = global::System.Text.Json.Serialization.JsonNumberHandling.Strict,", "            });", "    }", "",
     '    private const string UnionMetadata = "typespec-generated-union";',
-    '    private const string UnionItemsMetadata = "typespec-union-items";', "",
+    '    private const string UnionItemsMetadata = "typespec-union-items";',
+    '    private const string PropertyMetadata = "typespec-property-schema";', "",
     `    private static global::System.Threading.Tasks.Task Transform(${OA}.OpenApiSchema schema, global::Microsoft.AspNetCore.OpenApi.OpenApiSchemaTransformerContext context, global::System.Threading.CancellationToken ct)`, "    {",
     "        var info = context.JsonTypeInfo;",
     "        MarkUnion(schema, info.Type, info.Options);",
@@ -260,19 +278,50 @@ export function writeRegistry(writer: CSharpWriter): void {
     "            schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();",
     "            schema.Metadata[UnionItemsMetadata] = info;",
     "            break;", "        }", "",
+    "        foreach (var property in info.Properties)", "        {",
+    "            var provider = property.AttributeProvider;",
+    "            if (provider?.IsDefined(typeof(DefaultJsonAttribute), inherit: false) != true &&",
+    "                provider?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true) continue;",
+    "            schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();",
+    "            schema.Metadata[PropertyMetadata] = info;",
+    "            break;", "        }", "",
     "        var unnull = global::System.Attribute.GetCustomAttributes(info.Type, typeof(WithoutNullAttribute), inherit: false);",
     "        if (unnull.Length > 0)", "        {",
     "            schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();",
     '            schema.Metadata["typespec-without-null"] = unnull;', "        }", "",
-    "        if (context.JsonPropertyInfo?.AttributeProvider?.GetCustomAttributes(typeof(FormatAttribute), inherit: false) is [FormatAttribute format])",
-    "        {",
-    "            schema.Format = format.Value;", "        }", "",
-    "        if (context.JsonPropertyInfo?.AttributeProvider?.GetCustomAttributes(typeof(LiteralAttribute), inherit: false) is [LiteralAttribute literal])",
+    "        var attributes = context.JsonPropertyInfo?.AttributeProvider;",
+    "        if (attributes?.GetCustomAttributes(typeof(LiteralAttribute), inherit: false) is [LiteralAttribute literal])",
     "        {",
     "            var wire = LiteralSchema(literal.Value, literal.Nullable);",
     "            schema.Type = wire.Type;",
-    "            schema.Enum = wire.Enum;", "        }", "",
+    "            schema.Enum = wire.Enum;",
+    "            schema.Format = null;", "        }", "",
+    "        if (attributes?.GetCustomAttributes(typeof(FormatAttribute), inherit: false) is [FormatAttribute format])",
+    "        {",
+    "            schema.Format = format.Value.Length == 0 ? null : format.Value;", "        }", "",
+    "        if (attributes?.GetCustomAttributes(typeof(RangeBoundsAttribute), inherit: false) is [RangeBoundsAttribute bounds])",
+    "        {",
+    "            schema.Minimum = bounds.LowerExclusive ? null : bounds.Lower;",
+    "            schema.ExclusiveMinimum = bounds.LowerExclusive ? bounds.Lower : null;",
+    "            schema.Maximum = bounds.UpperExclusive ? null : bounds.Upper;",
+    "            schema.ExclusiveMaximum = bounds.UpperExclusive ? bounds.Upper : null;", "        }", "",
     "        return global::System.Threading.Tasks.Task.CompletedTask;", "    }", "",
+    `    private static void ApplyPropertyMetadata(${OA}.OpenApiSchema schema, global::System.Text.Json.Serialization.Metadata.JsonTypeInfo info)`, "    {",
+    "        // Apply use-site metadata after ASP.NET Core extracts references to shared schemas.",
+    "        if (schema.Properties is not { } properties) return;",
+    "        foreach (var property in info.Properties)", "        {",
+    "            if (!properties.TryGetValue(property.Name, out var current)) continue;",
+    "            var provider = property.AttributeProvider;",
+    "            var statedDefault = provider?.GetCustomAttributes(typeof(DefaultJsonAttribute), inherit: false) is [DefaultJsonAttribute value] ? value : null;",
+    "            var nullableEnum = provider?.GetCustomAttributes(typeof(NullableEnumAttribute), inherit: false) is [NullableEnumAttribute choices] ? choices : null;",
+    "            if (statedDefault is null && nullableEnum is null) continue;",
+    `            var use = current is ${OA}.OpenApiSchema concrete ? (${OA}.OpenApiSchema)concrete.CreateShallowCopy() : new ${OA}.OpenApiSchema { AllOf = [current] };`,
+    "            if (nullableEnum is not null)", "            {",
+    `                use.Type = ${OA}.JsonSchemaType.String | ${OA}.JsonSchemaType.Null;`,
+    "                use.AllOf = use.OneOf = use.AnyOf = null;",
+    "                use.Enum = [..global::System.Linq.Enumerable.Select(global::System.Text.Json.Nodes.JsonNode.Parse(nullableEnum.Json)!.AsArray(), item => item!)];", "            }",
+    "            if (statedDefault is not null) use.Default = global::System.Text.Json.Nodes.JsonNode.Parse(statedDefault.Json);",
+    "            properties[property.Name] = use;", "        }", "    }", "",
     `    private static bool MarkUnion(${OA}.OpenApiSchema schema, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)`, "    {",
     "        if (type.IsDefined(typeof(UnionCaseAttribute), inherit: false))", "        {",
     "            schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();",
@@ -299,7 +348,8 @@ export function writeRegistry(writer: CSharpWriter): void {
     "        return false;", "    }", "",
     `    private sealed class UnionSchemas : ${OA}.OpenApiVisitorBase`, "    {",
     `        public global::System.Collections.Generic.Dictionary<${OA}.OpenApiSchema, global::System.Text.Json.Serialization.Metadata.JsonTypeInfo> Sites { get; } = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);`,
-    `        public global::System.Collections.Generic.Dictionary<${OA}.OpenApiSchema, global::System.Text.Json.Serialization.Metadata.JsonTypeInfo> Collections { get; } = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);`, "",
+    `        public global::System.Collections.Generic.Dictionary<${OA}.OpenApiSchema, global::System.Text.Json.Serialization.Metadata.JsonTypeInfo> Collections { get; } = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);`,
+    `        private readonly global::System.Collections.Generic.HashSet<${OA}.OpenApiSchema> _propertySites = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);`, "",
     `        public override void Visit(${OA}.IOpenApiSchema schema)`, "        {",
     `            if (schema is not ${OA}.OpenApiSchema { Metadata: { } metadata } concrete) return;`,
     "            if (metadata.TryGetValue(UnionMetadata, out var value))",
@@ -308,7 +358,9 @@ export function writeRegistry(writer: CSharpWriter): void {
     "                Collections.TryAdd(concrete, (global::System.Text.Json.Serialization.Metadata.JsonTypeInfo)collections);",
     '            if (metadata.TryGetValue("typespec-without-null", out var unnull))', "            {",
     "                foreach (WithoutNullAttribute attribute in (global::System.Attribute[])unnull)",
-    "                    StripNull(concrete, attribute.Property);", "            }", "        }", "    }", "",
+    "                    StripNull(concrete, attribute.Property);", "            }",
+    "            if (metadata.TryGetValue(PropertyMetadata, out var info) && _propertySites.Add(concrete))",
+    "                ApplyPropertyMetadata(concrete, (global::System.Text.Json.Serialization.Metadata.JsonTypeInfo)info);", "        }", "    }", "",
     `    private static async global::System.Threading.Tasks.Task FillUnionsAsync(${OA}.OpenApiDocument document, global::Microsoft.AspNetCore.OpenApi.OpenApiDocumentTransformerContext context, global::System.Threading.CancellationToken ct)`, "    {",
     "        // A document this transformer has filled has the schemas of its unions: asked again it leaves it as it is (it adds references, and would add them twice).",
     "        if (document.Components?.Schemas is { } filled && global::System.Linq.Enumerable.Any(filled.Keys, key => key.StartsWith(\"TypeSpec.Union.\", global::System.StringComparison.Ordinal)))", "        {", "            return;", "        }", "",
@@ -421,17 +473,24 @@ export function writeRegistry(writer: CSharpWriter): void {
     `                var copy = (${OA}.OpenApiSchema)payloadSchema.CreateShallowCopy();`,
     "                copy.Metadata = inner.Metadata?.TryGetValue(UnionItemsMetadata, out var itemInfo) == true",
     "                    ? new global::System.Collections.Generic.Dictionary<string, object> { [UnionItemsMetadata] = itemInfo } : null;",
+    `                copy.Properties = inner.Properties is { } properties ? new global::System.Collections.Generic.Dictionary<string, ${OA}.IOpenApiSchema>(properties) : null;`,
     "                foreach (WithoutNullAttribute attribute in global::System.Attribute.GetCustomAttributes(@case.Type, typeof(WithoutNullAttribute), inherit: false))",
     "                    StripNull(copy, attribute.Property);",
+    "                if (inner.Metadata?.ContainsKey(PropertyMetadata) == true)",
+    "                    ApplyPropertyMetadata(copy, info.Options.GetTypeInfo(@case.Type));",
     "                if (tag is null) copy.AdditionalPropertiesAllowed = false;",
     "                else", "                {",
-    `                    copy.Properties = inner.Properties is { } properties ? new global::System.Collections.Generic.Dictionary<string, ${OA}.IOpenApiSchema>(properties) : new global::System.Collections.Generic.Dictionary<string, ${OA}.IOpenApiSchema>();`,
-    "                    copy.Properties[tag.Property] = TagSchema(@case.TagValue!);",
+    `                    copy.Properties ??= new global::System.Collections.Generic.Dictionary<string, ${OA}.IOpenApiSchema>();`,
+    "                    copy.Properties.TryGetValue(tag.Property, out var existing);",
+    "                    copy.Properties[tag.Property] = TagSchema(@case.TagValue!, existing);",
     "                    copy.Required = inner.Required is { } required ? new global::System.Collections.Generic.HashSet<string>(required) : new global::System.Collections.Generic.HashSet<string>();",
     "                    copy.Required.Add(tag.Property);", "                }", "                entry = copy;", "            }",
     "            definition.OneOf!.Add(entry);", "        }", "    }", "",
-    `    private static ${OA}.OpenApiSchema TagSchema(string value)`,
-    `        => new() { Type = ${OA}.JsonSchemaType.String, Enum = [global::System.Text.Json.Nodes.JsonValue.Create(value)!] };`, "",
+    `    private static ${OA}.OpenApiSchema TagSchema(string value, ${OA}.IOpenApiSchema? existing = null)`, "    {",
+    `        var tag = existing is ${OA}.OpenApiSchema concrete ? (${OA}.OpenApiSchema)concrete.CreateShallowCopy() : new();`,
+    `        tag.Type = ${OA}.JsonSchemaType.String;`,
+    "        tag.Enum = [global::System.Text.Json.Nodes.JsonValue.Create(value)!];",
+    "        return tag;", "    }", "",
     "    internal static bool MatchesLiteral(global::System.Text.Json.JsonElement element, string json)", "    {",
     "        using var expected = global::System.Text.Json.JsonDocument.Parse(json);",
     "        return global::System.Text.Json.JsonElement.DeepEquals(element, expected.RootElement);", "    }", "",
@@ -439,7 +498,8 @@ export function writeRegistry(writer: CSharpWriter): void {
     "        var value = global::System.Text.Json.Nodes.JsonNode.Parse(json);",
     "        var type = value?.GetValueKind() switch", "        {",
     `            global::System.Text.Json.JsonValueKind.String => ${OA}.JsonSchemaType.String,`,
-    `            global::System.Text.Json.JsonValueKind.Number => ${OA}.JsonSchemaType.Number,`,
+    "            // JSON.stringify uses positive exponents only for whole numbers (magnitudes of at least 1e21).",
+    `            global::System.Text.Json.JsonValueKind.Number => json.IndexOfAny(['.', 'e', 'E']) < 0 || json.Contains("e+", global::System.StringComparison.Ordinal) ? ${OA}.JsonSchemaType.Integer : ${OA}.JsonSchemaType.Number,`,
     `            global::System.Text.Json.JsonValueKind.True or global::System.Text.Json.JsonValueKind.False => ${OA}.JsonSchemaType.Boolean,`,
     `            _ => ${OA}.JsonSchemaType.Null,`, "        };",
     `        return new ${OA}.OpenApiSchema { Type = nullable ? type | ${OA}.JsonSchemaType.Null : type, Enum = value is null ? null : nullable ? [value, null!] : [value] };`, "    }", "",
@@ -536,8 +596,10 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     if (p.kind === "path") attrs.push(`[${FE}.RouteParam]`, ...rename);
     else if (p.kind === "query") attrs.push(`[${FE}.QueryParam(IsRequired = false)]`, ...rename);
     else attrs.push(`[${FE}.FromHeader(${q(p.name)}, isRequired: false, removeFromSchema: true)]`);
-    attrs.push(...writer.constraints(p.target, elementRef));
-    specs.push({ name: p.name, location: p.kind === "path" ? "Path" : p.kind === "query" ? "Query" : "Header", required: p.kind === "path" || (!p.optional && !lenient), schema: schemaCode(elementRef, writer.limits(p.target, elementRef), `${route}: the parameter ${p.name}`) });
+    const where = `${route}: the parameter ${p.name}`;
+    const limits = writer.limits(p.target, elementRef, where);
+    attrs.push(...writer.constraintsOf(limits, elementRef));
+    specs.push({ name: p.name, location: p.kind === "path" ? "Path" : p.kind === "query" ? "Query" : "Header", required: p.kind === "path" || (!p.optional && !lenient), schema: schemaCode(elementRef, limits, where, writer.schemaDefault(p.target), isNullable(p.type)) });
     const optional = p.kind !== "path";
     props.push(`${writer.docs && p.description ? xmlDoc([p.description], "    ") : ""}${attrs.map((a) => `    ${a}`).join("\n")}\n    public ${p.kind === "path" ? "required " : ""}${boundCode}${optional ? "?" : ""} ${bound} { get; set; }`);
     if (enumParam) {
@@ -687,11 +749,16 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
   if (needsFromWire) {
     props.push("    private static T FromWire<T>(string text)\n    {\n        try\n        {\n            return global::System.Text.Json.JsonSerializer.Deserialize<T>(global::System.Text.Json.JsonSerializer.Serialize(text))!;\n        }\n        catch (global::System.Text.Json.JsonException)\n        {\n            return default!;\n        }\n    }");
   }
-  writer.addFile(csNs, request, [
-    `namespace ${csNs};`, "",
-    `/// <summary>What FastEndpoints binds the request of ${route} to.</summary>`,
-    `public sealed class ${request}`, "{", props.join("\n\n"), "}", "",
-  ].join("\n").replace("{\n\n}", "{\n}"));
+  if (props.length === 0) {
+    // A request that holds nothing is not a class: FastEndpoints refuses to describe a request type without a public property, and has the type for it.
+    request = "global::FastEndpoints.EmptyRequest";
+  } else {
+    writer.addFile(csNs, request, [
+      `namespace ${csNs};`, "",
+      `/// <summary>What FastEndpoints binds the request of ${route} to.</summary>`,
+      `public sealed class ${request}`, "{", props.join("\n\n"), "}", "",
+    ].join("\n").replace("{\n\n}", "{\n}"));
+  }
 
   const registry = `global::${writer.registryNamespace}.ContractsOpenApi`;
   const describeItems = (schema: string, items?: string) => items && /[AD]/.test(items) ? `${registry}.DescribeUnionItems(${schema}, ${q(items)})` : schema;
@@ -897,7 +964,6 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     "    public sealed override void Configure()", "    {",
     `        ${verb}(Route);`,
     // FastEndpoints' default binder rejects a DTO with no public properties unless the whole application opts in.
-    ...(props.length ? [] : ["        RequestBinder(new EmptyBinder());"]),
     "        ConfigureAccess();",
     "        Description(builder =>", "        {",
     "            builder",
@@ -994,12 +1060,6 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
       "        return global::Microsoft.Net.Http.Headers.MediaTypeHeaderValue.TryParse(value, out var actual) && !actual.MediaType.Value!.Contains('*') &&",
       "            actual.IsSubsetOf(global::Microsoft.Net.Http.Headers.MediaTypeHeaderValue.Parse(expected));", "    }",
     ] : []),
-    ...(props.length ? [] : [
-      "",
-      `    private sealed class EmptyBinder : ${FE}.IRequestBinder<${request}>`, "    {",
-      `        public global::System.Threading.Tasks.ValueTask<${request}> BindAsync(${FE}.BinderContext context, global::System.Threading.CancellationToken ct)`,
-      `            => new(new ${request}());`, "    }",
-    ]),
     ...(specs.length ? [
       "",
       `    private static void SetParameter(${OA}.OpenApiOperation operation, string name, ${OA}.ParameterLocation location, bool required, ${OA}.OpenApiSchema schema)`, "    {",

@@ -28,7 +28,7 @@ public abstract class ReadLiteralHeadersEndpointBase : global::FastEndpoints.End
             {
                 operation.Parameters ??= [];
                 SetParameter(operation, "publicId", global::Microsoft.OpenApi.ParameterLocation.Path, true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String });
-                SetResponseHeader(operation, "X-Version", true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Number, Enum = [global::System.Text.Json.Nodes.JsonNode.Parse("3")!] }, "200");
+                SetResponseHeader(operation, "X-Version", true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Integer, Enum = [global::System.Text.Json.Nodes.JsonNode.Parse("3")!] }, "200");
                 SetResponseHeader(operation, "X-Final", true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Boolean, Enum = [global::System.Text.Json.Nodes.JsonNode.Parse("true")!] }, "200");
                 await global::System.Threading.Tasks.Task.CompletedTask;
             });

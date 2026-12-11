@@ -86,8 +86,8 @@ union Flat { round: FlatRound, square: FlatSquare }
 @extension("discriminator", #{ propertyName: "mode", mapping: #{ value: "#/components/schemas/Twig", equals: "#/components/schemas/Pebble" } })
 scalar MappedStamp;
 @extension("oneOf", #[
-  #{ type: "object", properties: #{ mode: #{ `const`: "value" }, message: #{ type: "string" } }, required: #["mode", "message"], additionalProperties: false },
-  #{ type: "object", properties: #{ mode: #{ `const`: "equals" }, total: #{ type: "integer" } }, required: #["mode", "total"], additionalProperties: false }
+  #{ type: "object", properties: #{ mode: #{ `const`: "value", format: "mode-tag" }, message: #{ anyOf: #[#{ type: "string", format: "email" }, #{ type: "null" }] } }, required: #["mode", "message"], additionalProperties: false },
+  #{ type: "object", properties: #{ mode: #{ `const`: "equals" }, total: #{ type: "integer", minimum: 0, exclusiveMinimum: 2, maximum: 6, exclusiveMaximum: 6 } }, required: #["mode", "total"], additionalProperties: false }
 ])
 scalar InlineStamp;
 model ExtensionStamps { mapped: MappedStamp; inline: InlineStamp; }
@@ -127,6 +127,27 @@ model Parcel {
   @encodedName("application/json", "display_name") displayName?: string;
 }
 @route("/parcel") @post op parcel(@bodyRoot payload: Parcel): { @bodyRoot payload: Parcel };
+
+model ProjectedValue {
+  @encodedName("application/json", "wire_label") label: string;
+  @visibility(Lifecycle.Create) writeNote: string;
+  @visibility(Lifecycle.Read) readNote: string;
+  @bodyIgnore ignored: string;
+  @header("X-Example") transport?: string;
+}
+const projectedValue = #{ label: "demo", writeNote: "write-only-fixture", readNote: "read-only-fixture", ignored: "ignored-fixture" };
+model WriteOnlySecret {
+  label: string;
+  @visibility(Lifecycle.Create) @secret token: string;
+}
+model ProjectedDefaults {
+  direct?: ProjectedValue = #{ ...projectedValue, transport: "transport-only-fixture" };
+  list?: ProjectedValue[] = #[projectedValue];
+  map?: Record<ProjectedValue> = #{ primary: projectedValue };
+  opaque?: unknown = projectedValue;
+  writeOnlySecret?: WriteOnlySecret = #{ label: "public", token: "secret-default-fixture-hidden" };
+}
+@route("/projected-defaults") @post op projectedDefaults(@bodyRoot payload: ProjectedDefaults): { @bodyRoot payload: ProjectedDefaults };
 
 model PatchPart { label: string; }
 model PatchParcel { name: string; part: PatchPart; parts: PatchPart[]; }
@@ -187,9 +208,171 @@ enum Phase { first: "in-progress", second: "done" }
 @route("/pathlit/{ver}/{on}") @get op pathLit(@path ver: 2, @path on: true): { @statusCode _: 200; @body body: Reading };
 
 // Text with a format the contract states: C# has no type for it, so the schema of the property says it.
+@format("uri") scalar UriText extends string;
+@extension("type", "string") @extension("format", "uuid") scalar ExternalId;
+@maxValue(1e21) scalar BoundedFloat extends float64;
+@minValue(-100000000000000000000) @maxValue(100000000000000000000) scalar WideCounter extends integer;
+@minValue(0) @maxValue(12) scalar MeterCount extends int32;
+@minValue(0) scalar LongCount extends int64;
+@minValueExclusive(-1) @maxValueExclusive(13) scalar LooseMeterCount extends int32;
 model Ticket {
   @format("uuid") id: string;
   @format("uri") link?: string;
   @format("email") @maxLength(100) contact: string | null;
+  home?: url;
+  first?: url | string;
+  second?: string | url;
+  shared?: url | UriText;
+  @format("navigation") overrideFormat?: url | string;
+  externalId?: ExternalId | null;
+  count: integer;
+  small: int32;
+  narrow8?: int8;
+  narrow16?: int16;
+  unsigned8?: uint8;
+  unsigned16?: uint16;
+  unsigned32?: uint32;
+  unsigned64?: uint64;
+  genericFloat?: float;
+  genericNumeric?: numeric;
+  single?: float32;
+  double?: float64;
+  decimal?: decimal;
+  wideDecimal?: decimal128;
+  bounded?: BoundedFloat | null;
+  wideCounter?: WideCounter | null;
+  @minValueExclusive(9007199254740993) clippedCounter?: WideCounter | null;
+  @minValueExclusive(18446744073709551613) @maxValue(18446744073709551615) preciseUnsigned?: uint64;
+  @minValueExclusive(3) @maxValueExclusive(9) measured?: MeterCount | null;
+  @minValue(0) @maxValue(12) measuredInclusive?: LooseMeterCount | null;
+  code: 409;
+  exponent?: 1.25e21;
+  smallFraction?: 1e-8;
+  @maxLength(20) tag?: string;
+  @minLength(0) @maxLength(20) explicitMin?: string;
+  @maxLength(2147483647) maxClrLength?: string;
 }
-@route("/tickets") @post op ticket(@body body: Ticket): { @statusCode _: 200; @body body: Ticket };
+@route("/tickets") @post op ticket(@body body: Ticket): {
+  @statusCode _: 200;
+  @header("X-Ticket-Count") @minValueExclusive(3) @maxValueExclusive(9) filteredCount?: MeterCount;
+  @body body: Ticket;
+};
+
+// An operation with no parameter and no body: its request is FastEndpoints' own empty one, which the document can describe.
+@route("/ping") @get op ping(): { @statusCode _: 200; @body body: string };
+
+// A parameter that states a default says it in the document.
+@route("/pages") @get op pages(@query limit?: int32 = 50, @query kind?: "all" | "mine" = "all"): { @statusCode _: 200; @body body: string };
+
+// Limits behind `T | null`, a nullable parameter, and a default of a property.
+@format("cursor") @minLength(1) @maxLength(2048) scalar Cursor extends string;
+model Threshold {
+  @encodedName("application/json", "raw_limit") limit: int64;
+  weights: decimal[];
+}
+namespace FixedNumbers {
+  const tiny: float64 = 1.250e-8;
+}
+const tinyAlias = FixedNumbers.tiny;
+@discriminated union TaggedDefault { item: Threshold, meter: Gauge }
+@discriminated union OptionalReading { count: int32 | null, text: string }
+@secret scalar Credential extends string;
+scalar DerivedCredential extends Credential;
+model ProtectedSettings {
+  label: string;
+  @secret token: string;
+}
+const protectedSettings = #{ label: "public", token: "secret-default-fixture-nested" };
+model PublicSettings { label: string; token: string; }
+@secret model HiddenSettings { label: string; token: string; }
+model ExtraSetting { enabled: boolean; }
+model PublicCombined { label: string; token: string; enabled: boolean; }
+alias SecretIntersection = HiddenSettings & ExtraSetting;
+model SecretComposition { ...SecretIntersection; }
+model SecretProjection is SecretComposition;
+const secretIntersection: SecretIntersection = #{ label: "public", token: "secret-default-fixture-intersection", enabled: true };
+const secretProjection: SecretProjection = #{ label: "public", token: "secret-default-fixture-composition", enabled: true };
+const typedProtected: ProtectedSettings = #{ label: "public", token: "secret-default-fixture-typed" };
+const typedContainer: HiddenSettings = #{ label: "secret-default-fixture-container", token: "secret-default-fixture-container-token" };
+const publicAlias: PublicSettings = typedProtected;
+const typedRecord: Record<ProtectedSettings> = #{ primary: #{ label: "public", token: "secret-default-fixture-record" } };
+const publicSettings: PublicSettings = #{ label: "public", token: "visible-fixture" };
+const visibleAlias = publicSettings;
+const shiftTime = plainTime.fromISO("12:34");
+model Page {
+  next: Cursor | null;
+  flag?: boolean = false;
+  @secret token?: string = "secret-default-fixture-property";
+  credential?: DerivedCredential | null = "secret-default-fixture-scalar";
+  protectedSettings?: ProtectedSettings = protectedSettings;
+  protectedList?: ProtectedSettings[] = #[protectedSettings];
+  protectedMap?: Record<ProtectedSettings> = #{ primary: protectedSettings };
+  typedPublic?: PublicSettings = typedProtected;
+  containerPublic?: PublicSettings = typedContainer;
+  aliasedPublic?: PublicSettings = publicAlias;
+  publicList?: PublicSettings[] = #[publicAlias];
+  publicMap?: Record<PublicSettings> = typedRecord;
+  publicSpread?: PublicSettings = #{ ...publicAlias };
+  fromIntersection?: PublicCombined = secretIntersection;
+  fromIntersectionSpread?: PublicCombined = #{ ...secretIntersection };
+  fromComposition?: PublicCombined = secretProjection;
+  fromCompositionSpread?: PublicCombined = #{ ...secretProjection };
+  visiblePublic?: PublicSettings = visibleAlias;
+  visibleList?: PublicSettings[] = #[visibleAlias];
+  today?: plainDate = plainDate.now();
+  date?: plainDate = plainDate.fromISO("2024-01-01");
+  time?: plainTime = shiftTime;
+  preciseTime?: plainTime = plainTime.fromISO("12:34:56.1234567");
+  offsetTime?: plainTime = plainTime.fromISO("12:34:56+01:00");
+  overpreciseTime?: plainTime = plainTime.fromISO("12:34:56.12345678");
+  unencodedAt?: utcDateTime = utcDateTime.fromISO("2024-01-01T00:00:00Z");
+  encodedAt?: utcDateTime = unixTimestamp32.fromISO("2024-01-01T00:00:00Z");
+  amount?: decimal = 100000000000000000000;
+  bigUnsigned?: uint64 = 18446744073709551615;
+  bigSigned?: int64 = 9007199254740993;
+  ratio?: decimal = 0.1234567890123456789012345678;
+  exponentValue?: float64 = +1.250e-8;
+  signedDecimal?: decimal = +0.1;
+  paddedDecimal?: decimal = +0002.50;
+  constantValue?: float64 = tinyAlias;
+  nestedConstants?: Record<float64[]> = #{ values: #[tinyAlias, FixedNumbers.tiny] };
+  unicode?: string = "ab c d";
+  boxed?: TaggedDefault = #{ limit: 9007199254740993, weights: #[0.1] };
+  gauge?: Gauge = 7;
+  emptyGauge?: GaugeOrEmpty = null;
+  nullablePayload?: OptionalReading = null;
+  flat?: Flat = #{ side: 2 };
+  declaredFlat?: Flat = #{ tag: "round", radius: 5 };
+  nestedGauges?: Record<Gauge | null> = #{ first: 7, second: null };
+  stage?: Phase | null = Phase.first;
+  plainStage?: Phase = Phase.second;
+  nullableText?: string | null = null;
+  labels?: string[] = #["all"];
+  nullableLiteral?: 3 | null;
+  thresholds?: Threshold[] | null = #[#{ limit: 9007199254740993, weights: #[100000000000000000000, 0.1] }];
+  settings?: Record<Threshold> = #{ primary: #{ limit: 9007199254740993, weights: #[0.1] } };
+  preferred?: Threshold = #{ limit: 9007199254740993, weights: #[] };
+  unconfigured?: Threshold;
+}
+@route("/pager") @get op pager(
+  @query after?: string | null = null,
+  @query @secret token?: string = "secret-default-fixture-query",
+  @query narrow?: int16,
+  @query genericFloat?: float,
+  @query decimal?: decimal128,
+  @query bounded?: BoundedFloat | null,
+  @query @minValueExclusive(0) @maxValueExclusive(12) measured?: MeterCount | null,
+  @query @minValueExclusive(9007199254740992) @maxValueExclusive(9007199254740994) precise?: LongCount,
+  @query(#{ explode: true }) @maxItems(2147483647) maxClrItems?: int32[],
+  @query today?: plainDate = plainDate.now(),
+  @query time?: plainTime = plainTime.fromISO("12:34"),
+  @query encodedAt?: utcDateTime = unixTimestamp32.fromISO("2024-01-01T00:00:00Z"),
+  @query unicode?: string = "ab c d",
+  @query tiny?: float64 = tinyAlias,
+  @query stage?: Phase | null,
+  @query text?: "all" | null,
+  @query number?: 3 | null,
+  @query big?: int64 = 9007199254740993,
+  @query(#{ explode: true }) codes?: int32[] | null = #[1, 2],
+  @query(#{ explode: true }) limits?: int64[] = #[9007199254740993],
+): { @statusCode _: 200; @body body: Page };

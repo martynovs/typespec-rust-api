@@ -1,9 +1,12 @@
 /** Reads TypeSpec types and writes the C# type each one is: a class for a model, an enum for a union of strings. */
 import { createHash } from "node:crypto";
 import {
-  getDoc, getFormat, getMaxItems, getMaxLength, getMaxValue, getMaxValueExclusive, getMinItems, getMinLength, getMinValue, getMinValueExclusive,
-  getNamespaceFullName, getPattern, getSummary, getEncode, getDiscriminatedUnion, getTypeName, resolveEncodedName, type Enum, type Model, type ModelProperty, type Namespace, type Program, type Type, type Union, type UnionVariant,
+  getDoc, getFormat, getMaxItemsAsNumeric, getMaxLengthAsNumeric, getMaxValue, getMaxValueAsNumeric, getMaxValueExclusive, getMaxValueExclusiveAsNumeric,
+  getMinItemsAsNumeric, getMinLengthAsNumeric, getMinValue, getMinValueAsNumeric, getMinValueExclusive, getMinValueExclusiveAsNumeric,
+  $maxValue, $maxValueExclusive, $minValue, $minValueExclusive,
+  getNamespaceFullName, getPattern, getSummary, getEncode, getTypeName, resolveEncodedName, type Enum, type Model, type ModelProperty, type Namespace, type Program, type Type, type Union, type UnionVariant,
 } from "@typespec/compiler";
+import { SyntaxKind } from "@typespec/compiler/ast";
 import { createMetadataInfo, getVisibilitySuffix, Visibility } from "@typespec/http";
 import { getExtensions } from "@typespec/openapi";
 import { Refusal } from "../config.js";
@@ -11,6 +14,8 @@ import { elementOf, isNever, isNull, onlyLiterals, ownAndInherited } from "../ty
 import { extensionSchema, findNamed } from "../typescript/extension.js";
 import { standardScalar } from "../typescript/zod.js";
 import { generatedNotice, ident, isCSharpKeyword, member, q, xmlDoc } from "./names.js";
+import { defaultOf, numberToken } from "./defaults.js";
+import { isTaggedUnion, readTaggedUnion, type SumTag } from "./discriminator.js";
 
 /** What a C# type can be refined with: its constraints are the ones of its kind. */
 type Kind = "string" | "number" | "array" | "other";
@@ -59,7 +64,7 @@ export const literalOf = (ref: Ref): string | number | boolean | null | undefine
 
 function constantRef(value: string | number | boolean | null): Ref {
   if (typeof value === "string") return { code: "string", value: false, kind: "string", json: { type: "string", values: [value] }, constant: value };
-  if (typeof value === "number") return { code: "double", value: true, kind: "number", json: { type: "number" }, literal: value };
+  if (typeof value === "number") return { code: "double", value: true, kind: "number", json: { type: Number.isInteger(value) ? "integer" : "number" }, literal: value };
   if (typeof value === "boolean") return { code: "bool", value: true, kind: "other", json: { type: "boolean" }, literal: value };
   return { code: "object", value: false, kind: "other", literal: null };
 }
@@ -74,41 +79,115 @@ const STRING_LIKE = new Set(["utcDateTime", "offsetDateTime", "plainDate", "plai
 /** The standard scalars that are numbers on the wire. */
 const NUMBERS = new Set(["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "safeint", "integer", "float", "float32", "float64", "numeric", "decimal", "decimal128"]);
 
-/** The standard scalars: the C# type of each, whether it is a value type, what it can be refined with, and the JSON Schema it is. */
+/** Standard CLR mappings and JSON Schema types/formats, following TypeSpec OpenAPI's standard scalar schemas. */
 type Json = NonNullable<Ref["json"]>;
 const STD: Record<string, [string, boolean, Kind, Json?]> = {
   string: ["string", false, "string", { type: "string" }],
   boolean: ["bool", true, "other", { type: "boolean" }],
-  int8: ["sbyte", true, "number", { type: "integer" }],
-  int16: ["short", true, "number", { type: "integer" }],
+  int8: ["sbyte", true, "number", { type: "integer", format: "int8" }],
+  int16: ["short", true, "number", { type: "integer", format: "int16" }],
   int32: ["int", true, "number", { type: "integer", format: "int32" }],
   int64: ["long", true, "number", { type: "integer", format: "int64" }],
-  integer: ["long", true, "number", { type: "integer", format: "int64" }],
+  integer: ["long", true, "number", { type: "integer" }],
   safeint: ["long", true, "number", { type: "integer", format: "int64" }],
-  uint8: ["byte", true, "number", { type: "integer" }],
-  uint16: ["ushort", true, "number", { type: "integer" }],
+  uint8: ["byte", true, "number", { type: "integer", format: "uint8" }],
+  uint16: ["ushort", true, "number", { type: "integer", format: "uint16" }],
   uint32: ["uint", true, "number", { type: "integer", format: "uint32" }],
   uint64: ["ulong", true, "number", { type: "integer", format: "uint64" }],
   float32: ["float", true, "number", { type: "number", format: "float" }],
   float64: ["double", true, "number", { type: "number", format: "double" }],
-  float: ["double", true, "number", { type: "number", format: "double" }],
+  float: ["double", true, "number", { type: "number" }],
   numeric: ["decimal", true, "number", { type: "number" }],
-  decimal: ["decimal", true, "number", { type: "number" }],
-  decimal128: ["decimal", true, "number", { type: "number" }],
+  decimal: ["decimal", true, "number", { type: "number", format: "decimal" }],
+  decimal128: ["decimal", true, "number", { type: "number", format: "decimal128" }],
   bytes: ["byte[]", false, "other"],
-  url: ["string", false, "string", { type: "string" }],
+  url: ["string", false, "string", { type: "string", format: "uri" }],
   utcDateTime: ["global::System.DateTimeOffset", true, "other", { type: "string", format: "date-time" }],
   offsetDateTime: ["global::System.DateTimeOffset", true, "other", { type: "string", format: "date-time" }],
   plainDate: ["global::System.DateOnly", true, "other", { type: "string", format: "date" }],
   plainTime: ["global::System.TimeOnly", true, "other", { type: "string", format: "time" }],
 };
 
-/** The integer types with the range each holds, for a `Range` that has only one bound. */
-const LIMITS: Record<string, [string, string]> = {
-  sbyte: ["sbyte.MinValue", "sbyte.MaxValue"], short: ["short.MinValue", "short.MaxValue"], int: ["int.MinValue", "int.MaxValue"],
-  long: ["long.MinValue", "long.MaxValue"], byte: ["byte.MinValue", "byte.MaxValue"], ushort: ["ushort.MinValue", "ushort.MaxValue"],
-  uint: ["uint.MinValue", "uint.MaxValue"], ulong: ["ulong.MinValue", "ulong.MaxValue"],
-};
+/** The ASP.NET Core numeric formats we can leave implicit. Other CLR numeric types use explicit schema metadata. */
+const CLR_FORMATS: Record<string, string> = { int: "int32", long: "int64", float: "float", double: "double" };
+
+/** Test the CLR integer domain exactly, including the endpoints not representable by a JS double. */
+const SIGNED_BITS = new Map<string, number>([["sbyte", 8], ["short", 16], ["int", 32], ["long", 64]]);
+const UNSIGNED_BITS = new Map<string, number>([["byte", 8], ["ushort", 16], ["uint", 32], ["ulong", 64]]);
+
+function integerDomain(code: string): [bigint, bigint] | undefined {
+  const signed = SIGNED_BITS.get(code);
+  if (signed !== undefined) {
+    const half = 1n << BigInt(signed - 1);
+    return [-half, half - 1n];
+  }
+  const unsigned = UNSIGNED_BITS.get(code);
+  return unsigned === undefined ? undefined : [0n, (1n << BigInt(unsigned)) - 1n];
+}
+
+/** A whole-number bound as it will be printed, before any implicit CLR conversion of the literal. */
+function integerBound(n: number): bigint {
+  const text = String(n);
+  // Use the decimal token, not the binary expansion of a double written in exponent notation.
+  return text.includes("e") ? literalInteger(text)! : BigInt(text);
+}
+
+/** Parse a JSON number token as an integer, without passing it through double precision. */
+function literalInteger(token: string): bigint | undefined {
+  const [mantissa, exponent = "0"] = token.split(/[eE]/);
+  const [whole, fraction = ""] = mantissa.split(".");
+  const coefficient = BigInt(whole + fraction);
+  const shift = Number(exponent) - fraction.length;
+  if (coefficient === 0n) return 0n;
+  if (!Number.isSafeInteger(shift) || Math.abs(shift) > 10_000) return undefined;
+  const scale = 10n ** BigInt(Math.abs(shift));
+  return shift >= 0 ? coefficient * scale : coefficient % scale === 0n ? coefficient / scale : undefined;
+}
+
+type BoundValue = number | bigint;
+interface Bound { value: BoundValue; exclusive: boolean }
+interface NumericRange { lower?: Bound; upper?: Bound }
+const SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
+
+/** The nearest integer satisfying a bound. */
+function integerEdge(bound: Bound, lower: boolean): bigint {
+  const { value, exclusive } = bound;
+  if (typeof value === "bigint") return value + (exclusive ? lower ? 1n : -1n : 0n);
+  const rounded = lower === exclusive ? Math.floor(value) : Math.ceil(value);
+  return integerBound(rounded) + (exclusive ? lower ? 1n : -1n : 0n);
+}
+
+/** Resolve competing inclusive and exclusive bounds before schema or validation code can use them. */
+function numericRange({ min, max, minX, maxX }: { min?: BoundValue; max?: BoundValue; minX?: BoundValue; maxX?: BoundValue }, ref: Ref, where: string): NumericRange {
+  if ([min, max, minX, maxX].some((n) => n !== undefined && typeof n !== "bigint" && !Number.isFinite(n))) {
+    throw new Refusal(`${where}: a numeric bound is outside the C# Range representation`);
+  }
+  const domain = integerDomain(ref.code);
+  const exact = (n: BoundValue | undefined) => domain && typeof n === "number" && Number.isInteger(n) ? integerBound(n) : n;
+  [min, max, minX, maxX] = [exact(min), exact(max), exact(minX), exact(maxX)];
+  const lower = minX !== undefined && (min === undefined || minX >= min)
+    ? { value: minX, exclusive: true } : min === undefined ? undefined : { value: min, exclusive: false };
+  const upper = maxX !== undefined && (max === undefined || maxX <= max)
+    ? { value: maxX, exclusive: true } : max === undefined ? undefined : { value: max, exclusive: false };
+  if (!lower && !upper) return {};
+  const empty = () => new Refusal(`${where}: numeric bounds leave no values in the C# ${ref.code} range`);
+  if (domain) {
+    const start = lower === undefined ? domain[0] : integerEdge(lower, true);
+    const end = upper === undefined ? domain[1] : integerEdge(upper, false);
+    if (start > end || start > domain[1] || end < domain[0]) throw empty();
+  } else if (lower && upper && (lower.value > upper.value || (lower.value === upper.value && (lower.exclusive || upper.exclusive)))) throw empty();
+  return { lower, upper };
+}
+
+/** Both DataAnnotations and Microsoft.OpenApi take Int32 counts. Validate before either emitter sees them. */
+function countLimit(name: string, value: number | bigint | null | undefined, where: string): number | undefined {
+  if (value === undefined) return undefined;
+  const count = typeof value === "bigint" ? Number(value) : value;
+  if (count === null || !Number.isInteger(count) || count < 0 || count > 2147483647) {
+    throw new Refusal(`${where}: ${name} is outside the C# Int32 count range (0 to 2147483647)`);
+  }
+  return count;
+}
 
 const DA = "global::System.ComponentModel.DataAnnotations";
 const JS = "global::System.Text.Json.Serialization";
@@ -225,12 +304,21 @@ export class CSharpWriter {
     try { return this.under(visibility, fn); } finally { this.explicitBody = before; }
   }
 
-  private includes(p: ModelProperty): boolean {
-    return this.metadata.isPayloadProperty(p, this.visibility, this.explicitBody);
+  private includes(p: ModelProperty, visibility = this.visibility): boolean {
+    return this.metadata.isPayloadProperty(p, visibility, this.explicitBody);
   }
 
-  private optional(p: ModelProperty): boolean {
-    return this.metadata.isOptional(p, this.visibility);
+  private optional(p: ModelProperty, visibility = this.visibility): boolean {
+    return this.metadata.isOptional(p, visibility);
+  }
+
+  schemaDefault(target: Type): string | undefined {
+    return defaultOf(this.program, target, this.visibility, {
+      includes: (p, visibility) => this.includes(p, visibility),
+      optional: (p, visibility) => this.optional(p, visibility),
+      wireName: (p) => this.wireName(p),
+      declaresTag: (type, property, visibility) => this.declaresProperty(type, property, visibility),
+    });
   }
 
   private refItem(type: Type, hint: string): Ref {
@@ -551,7 +639,12 @@ export class CSharpWriter {
     // Variants that are all the same kind of text (two address scalars) are that text.
     if (nonNull.every(([, v]) => v.type.kind === "Scalar")) {
       const refs = nonNull.map(([, v]) => this.ref(v.type, v.type, hint));
-      if (refs.every((r) => r.code === refs[0].code && literalOf(r) === undefined)) return refs[0];
+      const first = refs[0];
+      if (refs.every((r) => r.code === first.code && literalOf(r) === undefined)) {
+        if (!first.json) return first;
+        const formats = refs.map((r, i) => this.limits(nonNull[i][1].type, r).format ?? r.json?.format);
+        return { ...first, json: { ...first.json, format: formats.every((f) => f === formats[0]) ? formats[0] : undefined } };
+      }
     }
     const taken = this.withoutOverlap(t.name ?? hint, nonNull.map(([key, v]) => [key, v.type] as [string | symbol, Type]));
     if (taken.length === 1) return this.ref(taken[0][1], target, hint);
@@ -607,10 +700,10 @@ export class CSharpWriter {
     const where = t.name ?? hint;
     let tag: SumTag | undefined;
     if (discriminated) {
-      const [union] = getDiscriminatedUnion(this.program, t);
+      const union = readTaggedUnion(this.program, t);
       if (!union) throw new Refusal(`${where}: @discriminated is not valid here: the compiler could not read its variants`);
       if (union.defaultVariant) throw new Refusal(`${where}: @discriminated with a default variant is not generated to C# yet`);
-      tag = { property: union.options.discriminatorPropertyName ?? "kind", envelope: (union.options.envelope as "none" | "object") ?? "object", boxed: union.options.envelopePropertyName ?? "value" };
+      tag = union.tag;
       variants = [...union.variants.entries()].map(([key, variant]) => [key, variant] as [string | symbol, Type]);
     }
     return this.sumTypeOf(identity, t.name ? t.namespace : this.hintNamespace, name, t.name ? getDoc(this.program, t) ?? "" : "", tag, (allocate) => {
@@ -787,7 +880,12 @@ export class CSharpWriter {
   /** A schema of one primitive, a list, or a value that is one text. */
   private primitive(js: Record<string, any>, name: string, scope: SchemaScope): Ref {
     const types = (Array.isArray(js.type) ? js.type : [js.type]).filter((x: unknown) => x !== "null");
-    if (js.const === null || typeof js.const === "string" || typeof js.const === "number" || typeof js.const === "boolean") return constantRef(js.const);
+    if (typeof js.const === "string") {
+      const ref = constantRef(js.const);
+      if (typeof js.format === "string") ref.json!.format = js.format;
+      return ref;
+    }
+    if (js.const === null || typeof js.const === "number" || typeof js.const === "boolean") return constantRef(js.const);
     if (Array.isArray(js.enum) && js.enum.length && js.enum.every((v: unknown) => typeof v === "string")) {
       return this.stringEnum(`schema-enum:${scope.id}/${name}`, scope.ns, member(name), [...new Set<string>(js.enum)], undefined);
     }
@@ -815,7 +913,8 @@ export class CSharpWriter {
     const rest = alternatives.filter((a) => a.type !== "null");
     if (rest.length === 1) return this.fromSchema(rest[0], name, scope);
     if (rest.length > 0 && rest.every((a) => a.type === "string" && a.enum === undefined && a.const === undefined)) {
-      return { code: "string", value: false, kind: "string", json: { type: "string" } };
+      const format = typeof rest[0].format === "string" && rest.every((a) => a.format === rest[0].format) ? rest[0].format : undefined;
+      return { code: "string", value: false, kind: "string", json: { type: "string", format } };
     }
     const suffix = this.visibilitySuffix(undefined, js, scope.ns);
     const nm = member(name) + suffix;
@@ -901,13 +1000,16 @@ export class CSharpWriter {
     const attrs = [`[${JS}.JsonPropertyName(${q(propertyName)})]`];
     if (optional) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.WhenWritingNull)]`);
     else if (nullable) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.Never)]`);
+    const where = `${owner}.${propertyName}`;
     attrs.push(...this.constraintsOf({
-      minLength: schema.minLength, maxLength: schema.maxLength, pattern: schema.pattern, format: schema.format, minItems: schema.minItems, maxItems: schema.maxItems,
-      min: schema.minimum, max: schema.maximum, minX: schema.exclusiveMinimum, maxX: schema.exclusiveMaximum,
-    }, type));
-    if (type.kind === "string" && type.code === "string" && typeof schema.format === "string") {
+      minLength: countLimit("minLength", schema.minLength, where), maxLength: countLimit("maxLength", schema.maxLength, where), pattern: schema.pattern, format: schema.format,
+      minItems: countLimit("minItems", schema.minItems, where), maxItems: countLimit("maxItems", schema.maxItems, where),
+      ...(type.kind === "number" ? numericRange({ min: schema.minimum, max: schema.maximum, minX: schema.exclusiveMinimum, maxX: schema.exclusiveMaximum }, type, where) : {}),
+    }, type, true));
+    const format = (typeof schema.format === "string" ? schema.format : type.json?.format);
+    if (type.kind === "string" && type.code === "string" && format !== undefined) {
       this.registryUsed = true;
-      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Format(${q(schema.format)})]`);
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Format(${q(format)})]`);
     }
     return this.modelProperty(doc, attrs, type, n, optional, nullable);
   }
@@ -976,11 +1078,11 @@ export class CSharpWriter {
   }
 
   /** Whether reads and writes of the variant already carry the tag on the wire. */
-  private declaresProperty(t: Type, property: string): boolean {
-    if (t.kind === "Model") return ownAndInherited(t).some((p) => this.wireName(p) === property && this.includes(p));
+  private declaresProperty(t: Type, property: string, visibility = this.visibility): boolean {
+    if (t.kind === "Model") return ownAndInherited(t).some((p) => this.wireName(p) === property && this.includes(p, visibility));
     if (t.kind === "Union") {
       const variants = flattenUnion(t).filter(([, v]) => !isNull(v.type));
-      return variants.length > 0 && variants.every(([, v]) => this.declaresProperty(v.type, property));
+      return variants.length > 0 && variants.every(([, v]) => this.declaresProperty(v.type, property, visibility));
     }
     return false;
   }
@@ -1021,31 +1123,56 @@ export class CSharpWriter {
   }
 
   /** What a property, a parameter or a body says of its type that the schema holds: the limits of its kind. A scalar of the contract states limits for each use of it: the use's own come first. */
-  limits(target: Type, ref: Ref): Limits {
+  limits(target: Type, ref: Ref, where = getTypeName(target)): Limits {
     const p = this.program;
     const chain: Type[] = [target];
-    if (target.kind === "ModelProperty") for (let s: any = target.type; s?.kind === "Scalar" && !(s.namespace?.name === "TypeSpec"); s = s.baseScalar) chain.push(s);
+    // (A property of `Cursor | null` has the limits of `Cursor`: the union holds the one type and null.)
+    const unwrap = (x: Type): Type => {
+      if (x.kind !== "Union") return x;
+      const variants = flattenUnion(x).filter(([, v]) => !isNull(v.type));
+      return variants.length === 1 ? unwrap(variants[0][1].type) : x;
+    };
+    const underlying = unwrap(target.kind === "ModelProperty" ? target.type : target);
+    for (let s = underlying.kind === "Scalar" ? underlying : undefined; s && s.namespace?.name !== "TypeSpec"; s = s.baseScalar) {
+      if (s !== target) chain.push(s);
+    }
     const first = <T>(get: (program: Program, t: Type) => T | undefined): T | undefined => {
       for (const c of chain) { const v = get(p, c); if (v !== undefined) return v; }
       return undefined;
     };
-    if (ref.kind === "string") return { minLength: first(getMinLength), maxLength: first(getMaxLength), pattern: first(getPattern), format: first(getFormat) };
-    if (ref.kind === "array") return { minItems: first(getMinItems), maxItems: first(getMaxItems) };
-    if (ref.kind === "number") return { min: first(getMinValue), max: first(getMaxValue), minX: first(getMinValueExclusive), maxX: first(getMaxValueExclusive) };
+    const count = (name: string, get: typeof getMinLengthAsNumeric) => countLimit(name, first(get)?.asBigInt(), where);
+    if (ref.kind === "string") return { minLength: count("minLength", getMinLengthAsNumeric), maxLength: count("maxLength", getMaxLengthAsNumeric), pattern: first(getPattern), format: first(getFormat) };
+    if (ref.kind === "array") return { minItems: count("minItems", getMinItemsAsNumeric), maxItems: count("maxItems", getMaxItemsAsNumeric) };
+    if (ref.kind === "number") {
+      if (!integerDomain(ref.code)) return numericRange({ min: first(getMinValue), max: first(getMaxValue), minX: first(getMinValueExclusive), maxX: first(getMaxValueExclusive) }, ref, where);
+      const bound = (get: typeof getMinValueAsNumeric, decorator: typeof $minValue): BoundValue | undefined => {
+        for (const source of chain) {
+          const n = get(p, source);
+          if (n === undefined) continue;
+          // TypeSpec can reuse one numeric literal type for distinct spellings that round to
+          // the same JS number. Prefer the actual decorator argument token when available.
+          const arg = "decorators" in source ? source.decorators.find((d) => d.decorator === decorator)?.args[0] : undefined;
+          const token = arg?.value.entityKind === "Value" && arg.value.valueKind === "NumericValue"
+            ? numberToken(p, arg.value, arg.node?.kind === SyntaxKind.NumericLiteral ? arg.node : undefined) : undefined;
+          const value = token === undefined ? n.asBigInt() ?? n.asNumber() : literalInteger(token);
+          if (value == null) throw new Refusal(`${where}: a numeric bound cannot be represented exactly by the C# Range emitter`);
+          return value;
+        }
+        return undefined;
+      };
+      return numericRange({ min: bound(getMinValueAsNumeric, $minValue), max: bound(getMaxValueAsNumeric, $maxValue), minX: bound(getMinValueExclusiveAsNumeric, $minValueExclusive), maxX: bound(getMaxValueExclusiveAsNumeric, $maxValueExclusive) }, ref, where);
+    }
     return {};
   }
 
-  /** The limits as the attributes ASP.NET Core reads for a document. */
-  constraints(target: Type, ref: Ref): string[] {
-    return this.constraintsOf(this.limits(target, ref), ref);
-  }
-
-  /** The attributes for limits, which are those of the kind of the type. */
-  private constraintsOf(l: Limits, ref: Ref): string[] {
+  /** Emit the validated limits as attributes ASP.NET Core reads for a document. */
+  constraintsOf(l: Limits, ref: Ref, propertySchema = false): string[] {
     const out: string[] = [];
     if (ref.kind === "string") {
       const { minLength: min, maxLength: max, pattern } = l;
-      if (max !== undefined) out.push(`[${DA}.StringLength(${max}${min !== undefined && min > 0 ? `, MinimumLength = ${min}` : ""})]`);
+      // (StringLength with no minimum is written by ASP.NET Core as `minLength: 0`, which the contract does not say: MaxLength says the maximum only.)
+      if (max !== undefined && min !== undefined) out.push(`[${DA}.StringLength(${max}, MinimumLength = ${min})]`);
+      else if (max !== undefined) out.push(`[${DA}.MaxLength(${max})]`);
       else if (min !== undefined) out.push(`[${DA}.MinLength(${min})]`);
       if (pattern !== undefined) out.push(`[${DA}.RegularExpression(${q(pattern)})]`);
     } else if (ref.kind === "array") {
@@ -1053,15 +1180,34 @@ export class CSharpWriter {
       if (min !== undefined) out.push(`[${DA}.MinLength(${min})]`);
       if (max !== undefined) out.push(`[${DA}.MaxLength(${max})]`);
     } else if (ref.kind === "number") {
-      const { min, max, minX, maxX } = l;
-      const lo = min ?? minX;
-      const hi = max ?? maxX;
-      if (lo !== undefined || hi !== undefined) {
-        const limits = LIMITS[ref.code];
-        const floating = !limits;
-        const lit = (n: number | undefined, side: 0 | 1) => (n !== undefined ? String(n) + (floating && Number.isInteger(n) ? ".0" : "") : floating ? (side === 0 ? "double.MinValue" : "double.MaxValue") : limits[side]);
-        const flags = [minX !== undefined && min === undefined ? "MinimumIsExclusive = true" : "", maxX !== undefined && max === undefined ? "MaximumIsExclusive = true" : ""].filter(Boolean);
-        out.push(`[${DA}.Range(${lit(lo, 0)}, ${lit(hi, 1)}${flags.length ? `, ${flags.join(", ")}` : ""})]`);
+      const { lower, upper } = l;
+      if (lower || upper) {
+        const domain = integerDomain(ref.code);
+        const flags = (lo?: Bound, hi?: Bound) => [lo?.exclusive ? ", MinimumIsExclusive = true" : "", hi?.exclusive ? ", MaximumIsExclusive = true" : ""].join("");
+        const unsafeForDouble = (b?: Bound) => b && (b.value < -SAFE_INTEGER || b.value > SAFE_INTEGER);
+        if (domain && (unsafeForDouble(lower) || unsafeForDouble(upper))) {
+          const onDomain = (b: Bound | undefined, lo: boolean): Bound => {
+            const edge = lo ? domain[0] : domain[1];
+            if (!b || (lo ? b.value < edge : b.value > edge)) return { value: edge, exclusive: false };
+            return typeof b.value === "bigint" ? b : { value: integerEdge(b, lo), exclusive: false };
+          };
+          const lo = onDomain(lower, true);
+          const hi = onDomain(upper, false);
+          out.push(`[${DA}.Range(typeof(${ref.code}), ${q(String(lo.value))}, ${q(String(hi.value))}, ParseLimitsInInvariantCulture = true${flags(lo, hi)})]`);
+          if (propertySchema && (lo !== lower || hi !== upper)) {
+            // CLR validation clips redundant limits, but the schema still states the contract's bounds.
+            const schemaBound = (b?: Bound) => b ? `${q(String(b.value))}, ${b.exclusive}` : "null, false";
+            this.registryUsed = true;
+            out.push(`[global::${this.registryNamespace}.ContractsOpenApi.RangeBounds(${schemaBound(lower)}, ${schemaBound(upper)})]`);
+          }
+        } else {
+          const lit = (n: BoundValue | undefined, side: 0 | 1) => {
+            if (n === undefined) return `${domain ? ref.code : "double"}.${side === 0 ? "MinValue" : "MaxValue"}`;
+            const text = String(n);
+            return !domain && Number.isInteger(n) && !text.includes("e") ? `${text}.0` : text;
+          };
+          out.push(`[${DA}.Range(${lit(lower?.value, 0)}, ${lit(upper?.value, 1)}${flags(lower, upper)})]`);
+        }
       }
     }
     return out;
@@ -1078,9 +1224,21 @@ export class CSharpWriter {
     // A property that is optional is left out of the JSON when it has no value; one that is required and may be null is written as null.
     if (optional) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.WhenWritingNull)]`);
     else if (nullable) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.Never)]`);
-    attrs.push(...this.constraints(p, type));
+    const limits = this.limits(p, type);
+    attrs.push(...this.constraintsOf(limits, type, true));
     // C# has no type for `uuid`, `uri` or `email`: the property is text, and the schema of the property states the format.
-    const format = type.kind === "string" && type.code === "string" ? this.limits(p, type).format : undefined;
+    const stated = this.schemaDefault(p);
+    if (stated !== undefined) {
+      this.registryUsed = true;
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.DefaultJson(${q(stated)})]`);
+    }
+    let format: string | undefined;
+    if (type.kind === "string" && type.code === "string") format = limits.format ?? type.json?.format;
+    else if (type.kind === "number") {
+      // ASP.NET Core infers formats from CLR types. Override that inference with the TypeSpec format, or remove it with an empty string.
+      const stated = type.json?.format;
+      if (CLR_FORMATS[type.code] === undefined || stated !== CLR_FORMATS[type.code]) format = stated ?? "";
+    }
     if (format !== undefined) {
       this.registryUsed = true;
       attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Format(${q(format)})]`);
@@ -1093,6 +1251,10 @@ export class CSharpWriter {
     let field = "";
     let accessors = "get; init;";
     const literal = literalOf(type);
+    if (nullable && literal === undefined && type.json?.values) {
+      this.registryUsed = true;
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.NullableEnum(${q(JSON.stringify([...type.json.values, null]))})]`);
+    }
     const items = unionItems(type);
     if (items && /[AD]/.test(items)) {
       this.registryUsed = true;
@@ -1134,9 +1296,6 @@ function uniqueName(name: string, used: Set<string>): string {
 /** Where a JSON Schema a contract states is: the identity its types are told apart by, and the namespace its `$ref`s are looked for from. */
 interface SchemaScope { id: string; ns: Namespace | undefined }
 
-/** A tag that says which variant a value of a sum type is, and how it is written around the variant. */
-interface SumTag { property: string; envelope: "none" | "object"; boxed: string }
-
 /** One variant of a sum type: its type, the name of its case, the value of the tag that picks it, and whether the variant states the tag itself. */
 interface SumCase { ref: Ref; caseName: string; key: string | undefined; declaresTag: boolean; nullable?: boolean; nullOnly?: boolean }
 
@@ -1147,10 +1306,9 @@ function schemaNullable(js: Record<string, any>): boolean {
 }
 
 /** The limits a schema states: those of a string, of a list or of a number. */
-export interface Limits {
+export interface Limits extends NumericRange {
   minLength?: number; maxLength?: number; pattern?: string; format?: string;
   minItems?: number; maxItems?: number;
-  min?: number; max?: number; minX?: number; maxX?: number;
 }
 
 /** The text values of variants that are all string literals or enums of text, or undefined when one is something else. */
@@ -1215,9 +1373,6 @@ function deep(flat: FlatUnion): Type[] {
   visit(flat);
   return out;
 }
-
-/** Whether an object envelope or an inline tag determines how the union is read. */
-export const isTaggedUnion = (t: Union): boolean => t.decorators.some((d) => d.definition?.name === "@discriminated");
 
 /** Whether the whole value may be JSON null (not merely a payload in a tagged envelope). */
 export function isNullable(t: Type, seen = new Set<Type>()): boolean {

@@ -1,3 +1,5 @@
+using FastEndpoints.OpenApi;
+using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -66,7 +68,7 @@ Check(JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"south"}""", strict) is S
 Reject<JsonException>(() => JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"South"}""", strict));
 Reject<JsonException>(() => JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"north","extra":1}""", strict));
 Check(JsonSerializer.Deserialize<MappedStamp>("""{"mode":"value","length":1}""", strict) is MappedStamp.Value2, "extension ref cases reserve Value");
-Check(JsonSerializer.Deserialize<InlineStamp>("""{"mode":"equals","total":1}""", strict) is InlineStamp.Equals2, "extension inline cases reserve generated record members");
+Check(JsonSerializer.Deserialize<InlineStamp>("""{"mode":"equals","total":3}""", strict) is InlineStamp.Equals2, "extension inline cases reserve generated record members");
 Reject<JsonException>(() => JsonSerializer.Deserialize<Gauge>("""{"tag":"count"}""", strict));
 Check(JsonSerializer.Deserialize<GaugeOrEmpty>("""{"tag":"empty","amount":null}""", strict) is GaugeOrEmpty.Empty { Value: null }, "a present null payload is distinct from a missing payload");
 Reject<JsonException>(() => JsonSerializer.Deserialize<GaugeOrEmpty>("""{"tag":"empty","amount":1}""", strict));
@@ -102,6 +104,14 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.WebHost.UseUrls("http://127.0.0.1:0");
 builder.Services.AddFastEndpoints();
 builder.Services.AddOpenApi(Synthetic.ContractsOpenApi.Configure);
+// An application that describes its endpoints through FastEndpoints.OpenApi gets a second document, made as that library makes it: it refuses a request type it cannot describe.
+builder.Services.AddFastEndpoints().OpenApiDocument(options =>
+{
+    options.DocumentName = "fe";
+    options.Title = "Synthetic widgets";
+    options.Version = "v1";
+    options.ConfigureOpenApi = Synthetic.ContractsOpenApi.Configure;
+});
 await using var app = builder.Build();
 app.MapOpenApi();
 app.UseFastEndpoints();
@@ -345,13 +355,60 @@ Check(nestedCount.GetProperty("type").GetString() == "integer" && gaugeCases["co
 var stampCases = Resolve(Resolve(JsonResponse("/stamp")).GetProperty("properties").GetProperty("item")).GetProperty("oneOf");
 Check(stampCases.EnumerateArray().Select(c => c.GetProperty("properties").GetProperty("stamp_id").GetProperty("enum")[0].GetString()).ToHashSet().SetEquals(["north", "south"]),
     "closed case schemas retain both native and extension literal constraints");
+void CheckRange(JsonElement schema, int lower, int upper, bool exclusive)
+{
+    var lowerKeyword = exclusive ? "exclusiveMinimum" : "minimum";
+    var upperKeyword = exclusive ? "exclusiveMaximum" : "maximum";
+    Check(schema.TryGetProperty(lowerKeyword, out var min) && min.GetInt32() == lower &&
+        schema.TryGetProperty(upperKeyword, out var max) && max.GetInt32() == upper &&
+        !schema.TryGetProperty(exclusive ? "minimum" : "exclusiveMinimum", out _) &&
+        !schema.TryGetProperty(exclusive ? "maximum" : "exclusiveMaximum", out _), "schema uses only the effective numeric bounds: " + schema.GetRawText());
+}
 var extensionProperties = Resolve(JsonResponse("/extension-stamps")).GetProperty("properties");
+var inlineValue = Resolve(extensionProperties.GetProperty("inline")).GetProperty("oneOf").EnumerateArray()
+    .Select(c => c.GetProperty("properties")).Single(p => p.GetProperty("mode").GetProperty("enum")[0].GetString() == "value");
+Check(inlineValue.GetProperty("mode").GetProperty("format").GetString() == "mode-tag" &&
+    inlineValue.GetProperty("message").GetProperty("format").GetString() == "email", "inline nullable properties and discriminators retain their formats");
+var inlineEquals = Resolve(extensionProperties.GetProperty("inline")).GetProperty("oneOf").EnumerateArray()
+    .Select(c => c.GetProperty("properties")).Single(p => p.GetProperty("mode").GetProperty("enum")[0].GetString() == "equals");
+CheckRange(inlineEquals.GetProperty("total"), 2, 6, exclusive: true);
 foreach (var key in new[] { "mapped", "inline" })
 {
     var alternatives = Resolve(extensionProperties.GetProperty(key)).GetProperty("oneOf");
     Check(alternatives.EnumerateArray().Select(c => c.GetProperty("properties").GetProperty("mode").GetProperty("enum")[0].GetString()).ToHashSet().SetEquals(["value", "equals"]),
         $"extension {key} schemas use their wire tags");
 }
+foreach (var (schema, note, excluded) in new[]
+    {
+        (JsonRequest("/projected-defaults"), "writeNote", "read-only-fixture"),
+        (JsonResponse("/projected-defaults"), "readNote", "write-only-fixture"),
+    })
+{
+    var properties = Resolve(schema).GetProperty("properties");
+    var direct = properties.GetProperty("direct").GetProperty("default");
+    var list = properties.GetProperty("list").GetProperty("default")[0];
+    var entry = properties.GetProperty("map").GetProperty("default").GetProperty("primary");
+    foreach (var value in new[] { direct, list, entry })
+        Check(value.EnumerateObject().Select(p => p.Name).ToHashSet().SetEquals(["wire_label", note]) && value.GetProperty("wire_label").GetString() == "demo",
+            "defaults use the visibility, HTTP projection and encoded names of the DTO: " + value.GetRawText());
+    Check(!properties.GetRawText().Contains(excluded, StringComparison.Ordinal) &&
+        !properties.GetProperty("opaque").TryGetProperty("default", out _), "an excluded value is not disclosed, even when its projection is unknown");
+    var hasProjectedDefault = properties.GetProperty("writeOnlySecret").TryGetProperty("default", out var projectedDefault);
+    Check(excluded == "read-only-fixture" ? !hasProjectedDefault : hasProjectedDefault &&
+        projectedDefault.EnumerateObject().Single().Value.GetString() == "public", "omit a default containing a visible secret, but keep the projected default when the secret is not present");
+}
+void CheckDefaultMetadata<T>(string excluded)
+{
+    foreach (var property in typeof(T).GetProperties())
+    {
+        var defaults = property.GetCustomAttributes(typeof(Synthetic.ContractsOpenApi.DefaultJsonAttribute), inherit: false)
+            .Cast<Synthetic.ContractsOpenApi.DefaultJsonAttribute>();
+        Check(defaults.All(d => !d.Json.Contains(excluded, StringComparison.Ordinal) && !d.Json.Contains("ignored-fixture", StringComparison.Ordinal) &&
+            !d.Json.Contains("transport-only-fixture", StringComparison.Ordinal)), "excluded values never reach generated default metadata");
+    }
+}
+CheckDefaultMetadata<ProjectedDefaultsCreate>("read-only-fixture");
+CheckDefaultMetadata<ProjectedDefaults>("write-only-fixture");
 var projected = Resolve(JsonResponse("/parcel"));
 var projectedProperties = projected.GetProperty("properties");
 Check(!projectedProperties.TryGetProperty("parcelKey", out _) && !Resolve(JsonRequest("/parcel")).GetProperty("properties").TryGetProperty("parcelKey", out _), "bodyRoot docs do not put transport metadata in JSON");
@@ -413,6 +470,145 @@ var ticket = schemas.EnumerateObject().Single(item => item.Name.EndsWith("Ticket
 Check(ticket.GetProperty("id").GetProperty("format").GetString() == "uuid" && ticket.GetProperty("link").GetProperty("format").GetString() == "uri" &&
     ticket.GetProperty("contact").GetProperty("format").GetString() == "email" && ticket.GetProperty("contact").GetProperty("maxLength").GetInt32() == 100,
     "a property that is text with a format says the format in its schema, with the limits it has");
+Check(ticket.GetProperty("home").GetProperty("format").GetString() == "uri", "a url is text with the format uri");
+Check(!ticket.GetProperty("first").TryGetProperty("format", out _) && !ticket.GetProperty("second").TryGetProperty("format", out _) &&
+    ticket.GetProperty("shared").GetProperty("format").GetString() == "uri" && ticket.GetProperty("overrideFormat").GetProperty("format").GetString() == "navigation" &&
+    ticket.GetProperty("externalId").GetProperty("format").GetString() == "uuid", "union formats are shared or explicitly declared, not chosen by order");
+string NumberType(JsonElement schema) => schema.GetProperty("type").ValueKind == JsonValueKind.Array ? schema.GetProperty("type").EnumerateArray().Select(item => item.GetString()!).Single(name => name is not ("string" or "null")) : schema.GetProperty("type").GetString()!;
+Check(!ticket.GetProperty("count").TryGetProperty("format", out _) && NumberType(ticket.GetProperty("count")) == "integer",
+    "an integer the contract gives no format has none, though the C# type is a long");
+foreach (var (property, format) in new[]
+    {
+        ("small", "int32"), ("narrow8", "int8"), ("narrow16", "int16"), ("unsigned8", "uint8"), ("unsigned16", "uint16"),
+        ("unsigned32", "uint32"), ("unsigned64", "uint64"), ("single", "float"), ("double", "double"), ("decimal", "decimal"), ("wideDecimal", "decimal128"),
+    })
+    Check(ticket.GetProperty(property).GetProperty("format").GetString() == format, "property " + property + " uses TypeSpec's numeric format");
+Check(!ticket.GetProperty("genericFloat").TryGetProperty("format", out _) && !ticket.GetProperty("genericNumeric").TryGetProperty("format", out _),
+    "the generic float and numeric scalars do not take the CLR format");
+Check(ticket.GetProperty("bounded").GetProperty("maximum").GetDouble() == 1e21, "the large bound of a nullable scalar is emitted and compiles");
+var wideCounter = ticket.GetProperty("wideCounter");
+Check(wideCounter.GetProperty("minimum").GetDouble() == -1e20 && wideCounter.GetProperty("maximum").GetDouble() == 1e20,
+    "inherited integer bounds beyond the CLR integer range still compile and appear in the schema");
+RangeAttribute AttributeRange<T>(string property) => (RangeAttribute)typeof(T).GetProperty(property)!
+    .GetCustomAttributes(typeof(RangeAttribute), inherit: false).Single();
+const ulong exactUnsignedLower = ulong.MaxValue - 2;
+var unsignedAttribute = AttributeRange<Ticket>(nameof(Ticket.PreciseUnsigned));
+var unsignedSchema = ticket.GetProperty("preciseUnsigned");
+Check(!unsignedAttribute.IsValid(exactUnsignedLower) && unsignedAttribute.IsValid(exactUnsignedLower + 1) && unsignedAttribute.IsValid(ulong.MaxValue) &&
+    unsignedSchema.GetProperty("exclusiveMinimum").GetUInt64() == exactUnsignedLower && unsignedSchema.GetProperty("maximum").GetUInt64() == ulong.MaxValue,
+    "an unsigned body bound beyond double precision is exact in validation and the schema");
+var clippedAttribute = AttributeRange<Ticket>(nameof(Ticket.ClippedCounter));
+var clippedSchema = ticket.GetProperty("clippedCounter");
+Check(!clippedAttribute.IsValid(9007199254740993L) && clippedAttribute.IsValid(9007199254740994L) && clippedAttribute.IsValid(long.MaxValue) &&
+    clippedSchema.GetProperty("exclusiveMinimum").GetInt64() == 9007199254740993L && clippedSchema.GetProperty("maximum").GetDecimal() == 100000000000000000000m,
+    "a redundant out-of-domain bound is clipped only for CLR validation, not in the schema");
+CheckRange(ticket.GetProperty("measured"), 3, 9, exclusive: true);
+CheckRange(ticket.GetProperty("measuredInclusive"), 0, 12, exclusive: false);
+var ticketHeader = paths.GetProperty("/tickets").GetProperty("post").GetProperty("responses").GetProperty("200")
+    .GetProperty("headers").GetProperty("X-Ticket-Count").GetProperty("schema");
+CheckRange(ticketHeader, 3, 9, exclusive: true);
+Check(NumberType(ticket.GetProperty("code")) == "integer" && !ticket.GetProperty("code").TryGetProperty("format", out _) &&
+    ticket.GetProperty("code").GetProperty("enum")[0].GetInt32() == 409, "a whole-number literal is an integer, with no format");
+Check(NumberType(ticket.GetProperty("exponent")) == "integer" && ticket.GetProperty("exponent").GetProperty("enum")[0].GetDouble() == 1.25e21 &&
+    NumberType(ticket.GetProperty("smallFraction")) == "number", "exponent notation does not determine whether a literal is an integer");
+Check(!ticket.GetProperty("tag").TryGetProperty("minLength", out _) && ticket.GetProperty("tag").GetProperty("maxLength").GetInt32() == 20 &&
+    ticket.GetProperty("explicitMin").GetProperty("minLength").GetInt32() == 0 && ticket.GetProperty("explicitMin").GetProperty("maxLength").GetInt32() == 20,
+    "an absent minimum differs from an explicit zero");
+Check(ticket.GetProperty("maxClrLength").GetProperty("maxLength").GetInt32() == int.MaxValue, "the largest representable property length is accepted");
+var pageParameters = paths.GetProperty("/pages").GetProperty("get").GetProperty("parameters").EnumerateArray().ToDictionary(item => item.GetProperty("name").GetString()!);
+Check(pageParameters["limit"].GetProperty("schema").GetProperty("default").GetInt32() == 50 && pageParameters["kind"].GetProperty("schema").GetProperty("default").GetString() == "all",
+    "a parameter that states a default says it in the document");
+var pager = paths.GetProperty("/pager").GetProperty("get").GetProperty("parameters").EnumerateArray()
+    .ToDictionary(item => item.GetProperty("name").GetString()!, item => item.GetProperty("schema"));
+void NullableType(JsonElement schema, string type) => Check(schema.GetProperty("type").EnumerateArray().Select(item => item.GetString()).ToHashSet().SetEquals(["null", type]),
+    "the schema allows null and " + type + ": " + schema.GetRawText());
+void NullableEnum(JsonElement schema, string type, params string[] values)
+{
+    NullableType(schema, type);
+    Check(schema.GetProperty("enum").EnumerateArray().Select(item => item.GetRawText()).ToHashSet().SetEquals([..values, "null"]),
+        "the enum also allows null: " + schema.GetRawText());
+}
+Check(pager["narrow"].GetProperty("format").GetString() == "int16" && pager["decimal"].GetProperty("format").GetString() == "decimal128" &&
+    !pager["genericFloat"].TryGetProperty("format", out _) && pager["bounded"].GetProperty("maximum").GetDouble() == 1e21,
+    "query schemas share numeric formats and can carry an inherited exponent bound");
+Check(pager["maxClrItems"].GetProperty("maxItems").GetInt32() == int.MaxValue, "the largest representable query item count is accepted");
+CheckRange(pager["measured"], 0, 12, exclusive: true);
+var preciseAttribute = AttributeRange<PagerRequest>(nameof(PagerRequest.Precise));
+var preciseSchema = pager["precise"];
+Check(!preciseAttribute.IsValid(9007199254740992L) && preciseAttribute.IsValid(9007199254740993L) && !preciseAttribute.IsValid(9007199254740994L) &&
+    preciseSchema.GetProperty("exclusiveMinimum").GetInt64() == 9007199254740992L && preciseSchema.GetProperty("exclusiveMaximum").GetInt64() == 9007199254740994L &&
+    !preciseSchema.TryGetProperty("minimum", out _) && !preciseSchema.TryGetProperty("maximum", out _),
+    "the exact signed query range accepts its one interior integer and excludes both edges in validation and the schema");
+foreach (var name in new[] { "token", "today", "encodedAt" })
+    Check(!pager[name].TryGetProperty("default", out _), "the query does not advertise an unsafe or unrepresentable default: " + name);
+NullableType(pager["after"], "string");
+// Microsoft.OpenApi 2.0 cannot distinguish a null JsonNode default from no default when writing the document.
+Check(!pager["after"].TryGetProperty("default", out var nullQueryDefault) || nullQueryDefault.ValueKind == JsonValueKind.Null,
+    "an explicit query null default is never written as a string or another value");
+NullableType(pager["codes"], "array");
+NullableEnum(pager["stage"], "string", "\"in-progress\"", "\"done\"");
+NullableEnum(pager["text"], "string", "\"all\"");
+NullableEnum(pager["number"], "integer", "3");
+Check(pager["big"].GetProperty("default").GetInt64() == 9007199254740993 && pager["codes"].GetProperty("default").GetArrayLength() == 2 &&
+    pager["limits"].GetProperty("default")[0].GetInt64() == 9007199254740993, "query defaults keep exact numbers and arrays");
+var page = schemas.EnumerateObject().Single(item => item.Name.EndsWith("Page", StringComparison.Ordinal)).Value.GetProperty("properties");
+var pageNext = page.GetProperty("next");
+Check(pageNext.GetProperty("minLength").GetInt32() == 1 && pageNext.GetProperty("maxLength").GetInt32() == 2048 && pageNext.GetProperty("format").GetString() == "cursor",
+    "the limits and format of a scalar behind T | null are kept: " + pageNext.GetRawText());
+NullableEnum(Resolve(page.GetProperty("stage")), "string", "\"in-progress\"", "\"done\"");
+NullableEnum(page.GetProperty("nullableLiteral"), "integer", "3");
+JsonElement Default(string property) => page.GetProperty(property).GetProperty("default");
+foreach (var name in new[] { "token", "credential", "protectedSettings", "protectedList", "protectedMap", "typedPublic", "containerPublic", "aliasedPublic",
+    "publicList", "publicMap", "publicSpread", "fromIntersection", "fromIntersectionSpread", "fromComposition", "fromCompositionSpread",
+    "today", "encodedAt", "offsetTime", "overpreciseTime" })
+    Check(!page.GetProperty(name).TryGetProperty("default", out _), "the property does not advertise an unsafe or unrepresentable default: " + name);
+Check(!openApiFirst.Contains("secret-default-fixture-", StringComparison.Ordinal), "no secret fixture value reaches OpenAPI");
+Check(Default("date").Deserialize<DateOnly>() == new DateOnly(2024, 1, 1) &&
+    Default("unencodedAt").GetDateTimeOffset() == new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero), "ordinary static dates have ISO text defaults");
+Check(Default("time").Deserialize<TimeOnly>() == new TimeOnly(12, 34) && pager["time"].GetProperty("default").Deserialize<TimeOnly>() == new TimeOnly(12, 34) &&
+    Default("preciseTime").Deserialize<TimeOnly>() == new TimeOnly(12, 34, 56).Add(TimeSpan.FromTicks(1234567)),
+    "advertised minute-only and fractional times can be deserialized by .NET");
+Check(Default("visiblePublic").Deserialize<PublicSettings>() is { Token: "visible-fixture" } &&
+    Default("visibleList")[0].Deserialize<PublicSettings>() is { Token: "visible-fixture" }, "known public constant aliases still advertise their defaults");
+Check(!Default("flag").GetBoolean() && Default("labels")[0].GetString() == "all" && Default("stage").GetString() == "in-progress" &&
+    Default("plainStage").GetString() == "done", "defaults preserve booleans, arrays and enum wire values");
+Check(!page.GetProperty("nullableText").TryGetProperty("default", out var nullPropertyDefault) || nullPropertyDefault.ValueKind == JsonValueKind.Null,
+    "an explicit property null default is never written as a string or another value");
+Check(Default("amount").GetDecimal() == 100000000000000000000m && Default("bigUnsigned").GetUInt64() == ulong.MaxValue && Default("bigSigned").GetInt64() == 9007199254740993 &&
+    Default("ratio").GetRawText() == "0.1234567890123456789012345678" && Default("exponentValue").GetDouble() == 1.25e-8, "property defaults keep exact JSON numeric tokens");
+const string unicodeDefault = "a\u0085b\u2028c\u2029d";
+Check(Default("unicode").GetString() == unicodeDefault && pager["unicode"].GetProperty("default").GetString() == unicodeDefault,
+    "property and query defaults retain Unicode line separators without breaking C# quoting");
+Check(Default("signedDecimal").GetDecimal() == 0.1m && Default("paddedDecimal").GetDecimal() == 2.5m &&
+    Default("constantValue").GetDouble() == 1.25e-8 && pager["tiny"].GetProperty("default").GetDouble() == 1.25e-8 &&
+    Default("nestedConstants").GetProperty("values").EnumerateArray().All(item => item.GetDouble() == 1.25e-8),
+    "numeric defaults normalize TypeSpec spellings and retain the original value of referenced constants");
+Check(Default("boxed").Deserialize<TaggedDefault>(web) is TaggedDefault.Item { Value.Limit: 9007199254740993 } &&
+    Default("gauge").Deserialize<Gauge>(web) is Gauge.Count { Value: 7 } &&
+    Default("emptyGauge").Deserialize<GaugeOrEmpty>(web) is GaugeOrEmpty.Empty { Value: null } &&
+    Default("nullablePayload").Deserialize<OptionalReading>(web) is OptionalReading.Count { Value: null },
+    "boxed defaults deserialize as their tagged object, scalar and nullable cases");
+Check(Default("flat").Deserialize<Flat>(web) is Flat.Square { Value.Side: 2 } &&
+    Default("declaredFlat").Deserialize<Flat>(web) is Flat.Round { Value.Radius: 5 }, "unboxed defaults add the tag only when the payload does not already declare it");
+var nestedGauges = Default("nestedGauges").Deserialize<Dictionary<string, Gauge?>>(web);
+Check(nestedGauges is not null && nestedGauges["first"] is Gauge.Count { Value: 7 } && nestedGauges["second"] is null,
+    "nested nullable union defaults distinguish a tagged payload from a whole null value");
+var threshold = Default("thresholds")[0];
+Check(threshold.GetProperty("raw_limit").GetInt64() == 9007199254740993 && threshold.GetProperty("weights")[0].GetDecimal() == 100000000000000000000m &&
+    threshold.GetProperty("weights")[1].GetDecimal() == 0.1m && Default("settings").GetProperty("primary").GetProperty("raw_limit").GetInt64() == 9007199254740993,
+    "nested default values keep encoded names and exact numbers");
+Check(Default("preferred").GetProperty("raw_limit").GetInt64() == 9007199254740993 && !Resolve(page.GetProperty("unconfigured")).TryGetProperty("default", out _),
+    "a default belongs to its property, not the shared schema");
+Check(JsonSerializer.Deserialize<Page>("""{"next":null}""", web) is { Flag: null, Amount: null, Stage: null, Labels: null }, "schema defaults do not initialize DTOs");
+using var paged = await client.GetAsync("/pager");
+Check(paged.IsSuccessStatusCode, "schema defaults do not initialize omitted query values");
+using (var feResponse = await client.GetAsync("/openapi/fe.json"))
+{
+    var feText = await feResponse.Content.ReadAsStringAsync();
+    Check(feResponse.IsSuccessStatusCode && feText.Contains("\"/ping\"", StringComparison.Ordinal), "the FastEndpoints.OpenApi document describes every operation, including one with no parameter and no body: " + (int)feResponse.StatusCode);
+    Check(!feText.Contains("secret-default-fixture-", StringComparison.Ordinal), "no secret fixture value reaches FastEndpoints.OpenApi");
+}
+
 Console.WriteLine("wire and OpenAPI regressions passed");
 
 public sealed class NeedsEndpoint : NeedsEndpointBase
@@ -438,13 +634,13 @@ public sealed class MediaEndpoint : ApiEndpointBase
 public sealed class NullableEndpoint : MaybeEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<MaybeResult> AnswerAsync(MaybeRequest request, CancellationToken ct) => Task.FromResult<MaybeResult>(new MaybeResult.OkVndWidgetJson(null));
+    protected override Task<MaybeResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<MaybeResult>(new MaybeResult.OkVndWidgetJson(null));
 }
 
 public sealed class NullableNumberEndpoint : MaybeNumberEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<MaybeNumberResult> AnswerAsync(MaybeNumberRequest request, CancellationToken ct) => Task.FromResult<MaybeNumberResult>(new MaybeNumberResult.Ok(null));
+    protected override Task<MaybeNumberResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<MaybeNumberResult>(new MaybeNumberResult.Ok(null));
 }
 
 public sealed class RangeEndpoint : RangesEndpointBase
@@ -464,7 +660,7 @@ public sealed class RangeEndpoint : RangesEndpointBase
 public sealed class BinaryEndpoint : BitsEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<BitsResult> AnswerAsync(BitsRequest request, CancellationToken ct) => Task.FromResult<BitsResult>(new BitsResult.Ok([1, 2, 3], "bytes", "png", "image/png"));
+    protected override Task<BitsResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<BitsResult>(new BitsResult.Ok([1, 2, 3], "bytes", "png", "image/png"));
 }
 
 public sealed class GroveEndpoint : ExchangeEndpointBase
@@ -518,13 +714,13 @@ public sealed class LiteralsEndpoint : LiteralsEndpointBase
 public sealed class NothingEndpoint : NothingEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<NothingResult> AnswerAsync(NothingRequest request, CancellationToken ct) => Task.FromResult<NothingResult>(new NothingResult.Ok(null));
+    protected override Task<NothingResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<NothingResult>(new NothingResult.Ok(null));
 }
 
 public sealed class PartialBytesEndpoint : PartialBytesEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<PartialBytesResult> AnswerAsync(PartialBytesRequest request, CancellationToken ct) => Task.FromResult<PartialBytesResult>(
+    protected override Task<PartialBytesResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<PartialBytesResult>(
         new PartialBytesResult.PartialContent([4, 5], "bytes 0-1/4", ["a=1; Path=/", "b=2; Expires=Wed, 21 Oct 2037 07:28:00 GMT"]));
 }
 
@@ -549,7 +745,7 @@ public sealed class SaveEndpoint : SaveEndpointBase
 public sealed class FixedPrimitivesEndpoint : FixedPrimitivesEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<FixedPrimitivesResult> AnswerAsync(FixedPrimitivesRequest request, CancellationToken ct) => Task.FromResult<FixedPrimitivesResult>(new FixedPrimitivesResult.NoContent());
+    protected override Task<FixedPrimitivesResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<FixedPrimitivesResult>(new FixedPrimitivesResult.NoContent());
 }
 
 public sealed class BranchesEndpoint : BranchesEndpointBase
@@ -576,7 +772,7 @@ public sealed class NullableBranchMapEndpoint : NullableBranchMapEndpointBase
 public sealed class RangeOnlyEndpoint : RangeOnlyEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
-    protected override Task<RangeOnlyResult> AnswerAsync(RangeOnlyRequest request, CancellationToken ct) => Task.FromResult<RangeOnlyResult>(new RangeOnlyResult.Status410To419(410, new Fault { Message = "partial" }));
+    protected override Task<RangeOnlyResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<RangeOnlyResult>(new RangeOnlyResult.Status410To419(410, new Fault { Message = "partial" }));
 }
 
 public sealed class IngestEndpoint : IngestEndpointBase
@@ -611,4 +807,32 @@ public sealed class TicketEndpoint : TicketEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
     protected override Task<TicketResult> AnswerAsync(TicketRequest request, CancellationToken ct) => Task.FromResult<TicketResult>(new TicketResult.Ok(request.Body!));
+}
+
+public sealed class PingEndpoint : PingEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PingResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<PingResult>(new PingResult.Ok("pong"));
+}
+
+public sealed class PagesEndpoint : PagesEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PagesResult> AnswerAsync(PagesRequest request, CancellationToken ct) => Task.FromResult<PagesResult>(new PagesResult.Ok("page"));
+}
+
+public sealed class ProjectedDefaultsEndpoint : ProjectedDefaultsEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ProjectedDefaultsResult> AnswerAsync(ProjectedDefaultsRequest request, CancellationToken ct) => throw new NotSupportedException();
+}
+
+public sealed class PagerEndpoint : PagerEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PagerResult> AnswerAsync(PagerRequest request, CancellationToken ct)
+    {
+        if (request.Big is not null) throw new InvalidOperationException("The omitted query parameter was initialized.");
+        return Task.FromResult<PagerResult>(new PagerResult.Ok(new Page { Next = null }));
+    }
 }

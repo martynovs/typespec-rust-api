@@ -25,6 +25,12 @@ fi
 
 rm -rf tests/csharp/generated/wire
 bun x tsp compile tests/csharp/wire
+if command -v rg >/dev/null; then
+  if rg -n --quiet --fixed-strings --glob '*.cs' 'secret-default-fixture-' tests/csharp/generated/wire; then
+    echo "a secret fixture default was written to generated C#" >&2
+    exit 1
+  fi
+fi
 (cd tests/csharp/wire && dotnet run --configfile ../roundtrip/nuget.config -nologo -v q)
 
 work="$root/tests/csharp/generated/refuse"
@@ -36,6 +42,7 @@ refuse() {
   mkdir -p "$dir"
   { cat <<'HEAD'
 import "@typespec/http";
+import "@typespec/openapi";
 using Http;
 @service(#{ title: "Probe" })
 namespace Probe;
@@ -58,6 +65,68 @@ HEAD
 refuse catchall-model "types the keys it does not list" <<'TSP'
 model Bag { name: string; ...Record<string>; }
 @route("/x") @get op x(): { @body body: Bag };
+TSP
+refuse max-length-overflow "maxLength is outside the C# Int32 count range" <<'TSP'
+@maxLength(3000000000) scalar LongText extends string;
+model Payload { text?: LongText | null; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse min-length-overflow "minLength is outside the C# Int32 count range" <<'TSP'
+@route("/x") @get op x(@query @minLength(2147483648) text?: string): NoContentResponse;
+TSP
+refuse min-items-overflow "minItems is outside the C# Int32 count range" <<'TSP'
+model Payload { @minItems(3000000001) entries?: string[]; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse max-items-overflow "maxItems is outside the C# Int32 count range" <<'TSP'
+@route("/x") @get op x(@query(#{ explode: true }) @maxItems(3000000001) entries?: string[]): NoContentResponse;
+TSP
+refuse below-clr-range "numeric bounds leave no values in the C# long range" <<'TSP'
+@maxValue(-1e20) scalar TooLow extends integer;
+model Payload { count?: TooLow | null; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse above-clr-range "numeric bounds leave no values in the C# long range" <<'TSP'
+@minValue(1e20) scalar TooHigh extends integer;
+@route("/x") @get op x(@query count?: TooHigh | null): NoContentResponse;
+TSP
+refuse below-unsigned-range "numeric bounds leave no values in the C# uint range" <<'TSP'
+@maxValueExclusive(0) scalar TooLow extends uint32;
+model Payload { count?: TooLow | null; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse above-unsigned-range "numeric bounds leave no values in the C# byte range" <<'TSP'
+@minValueExclusive(255) scalar TooHigh extends uint8;
+@route("/x") @get op x(@query count?: TooHigh | null): NoContentResponse;
+TSP
+refuse exact-above-clr-range "numeric bounds leave no values in the C# long range" <<'TSP'
+@minValue(9223372036854775809) scalar Count extends integer;
+@route("/x") @get op x(@query count?: Count): NoContentResponse;
+TSP
+refuse stricter-lower-range "numeric bounds leave no values in the C# long range" <<'TSP'
+@minValue(-1e20) scalar Count extends integer;
+model Payload { @minValueExclusive(1e20) count?: Count | null; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse stricter-upper-range "numeric bounds leave no values in the C# long range" <<'TSP'
+@maxValue(1e20) scalar Count extends integer;
+model Payload { @maxValueExclusive(-1e20) count?: Count | null; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse response-header-above-range "response header X-Count of the status 204: numeric bounds leave no values in the C# long range" <<'TSP'
+@minValue(1e20) scalar Count extends integer;
+@route("/x") @get op x(): { @statusCode _: 204; @header("X-Count") count: Count; };
+TSP
+refuse response-header-below-range "response header X-Count of the status 204: numeric bounds leave no values in the C# long range" <<'TSP'
+@maxValue(-1e20) scalar Count extends integer;
+@route("/x") @get op x(): { @statusCode _: 204; @header("X-Count") count: Count; };
+TSP
+refuse inline-range "numeric bounds leave no values in the C# long range" <<'TSP'
+using OpenAPI;
+@extension("allOf", #[#{ type: "object", properties: #{ count: #{ type: "integer", minimum: 0, exclusiveMinimum: 1e20 } } }])
+scalar InlineBounds;
+model Payload { inline: InlineBounds; }
+@route("/x") @get op x(): { @body body: Payload };
 TSP
 refuse numeric-enum "only enums of text" <<'TSP'
 enum Level { low: 1, high: 2 }

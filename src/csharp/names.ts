@@ -31,8 +31,8 @@ export function member(s: string): string {
   return ident(pascal(s));
 }
 
-/** A C# string literal. */
-export const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/[\u0000-\u001f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)}"`;
+/** A C# string literal, including escapes for NEL, line separator and paragraph separator. */
+export const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/[\u0000-\u001f\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)}"`;
 
 /** An XML documentation comment for these lines, indented; empty when there are none. */
 export function xmlDoc(lines: string[], indent = ""): string {
