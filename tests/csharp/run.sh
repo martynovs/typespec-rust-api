@@ -168,6 +168,27 @@ TSP
 refuse form-body "request body is not generated to C#" <<'TSP'
 @route("/x") @post op x(@header contentType: "multipart/form-data", @multipartBody body: { name: HttpPart<string> }): { @body body: string };
 TSP
+refuse duplicate-untagged-lists "take the same values" <<'TSP'
+@format("uuid") scalar Key extends string;
+alias KeyList = Key[];
+union Keys { first: KeyList, second: KeyList }
+model Payload { keys?: Keys; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse duplicate-untagged-lists-of-text "take the same values" <<'TSP'
+model Payload { keys?: string[] | string[]; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse duplicate-untagged-lists-of-different-formats "take the same values" <<'TSP'
+@format("uuid") scalar Key extends string;
+@format("uri") scalar Link extends string;
+model Payload { keys?: Key[] | Link[]; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
+refuse duplicate-untagged-lists-of-text-or-null "take the same values" <<'TSP'
+model Payload { keys?: string[] | (string | null)[]; }
+@route("/x") @get op x(): { @body body: Payload };
+TSP
 refuse tagged-request-media 'a discriminated union is a JSON object; the declared media type text/plain is not JSON' <<'TSP'
 @discriminated union Choice { label: string, count: int32 }
 @route("/x") @post op x(@header contentType: "text/plain", @body body: Choice): OkResponse;

@@ -35,6 +35,7 @@ public sealed partial class PublicPaymentInstructionHttpResponse
     [global::System.Text.Json.Serialization.JsonPropertyName("technicalScale")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     [global::System.ComponentModel.DataAnnotations.Range(0, 28)]
+    [global::System.ComponentModel.Description("The number of decimal places of the chosen asset and network. The server sends it only in an instruction whose valuationKind is identity. When it is absent or null, the amount of an identity instruction must equal the exact remainder.")]
     public int? TechnicalScale { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("expiresAt")]

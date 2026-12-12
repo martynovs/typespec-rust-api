@@ -279,13 +279,14 @@ Check(rangeOnly.EnumerateObject().Select(p => p.Name).ToHashSet().SetEquals(Enum
 var ingest = paths.GetProperty("/ingest").GetProperty("post").GetProperty("requestBody").GetProperty("content");
 Check(ingest.EnumerateObject().Single().Name == "application/vnd.widget+json", "fixed Content-Type is documented in requestBody");
 var schemas = doc.RootElement.GetProperty("components").GetProperty("schemas");
-JsonElement Resolve(JsonElement schema)
+JsonElement Resolve(JsonElement schema) => ResolveIn(schema, schemas);
+static JsonElement ResolveIn(JsonElement schema, JsonElement components)
 {
     // Resolve only the immediate alias; a child may safely link back to the same component.
     for (var links = 0; links < 10; links++)
     {
         if (schema.TryGetProperty("$ref", out var reference))
-            schema = schemas.GetProperty(reference.GetString()!.Split('/')[^1]);
+            schema = components.GetProperty(reference.GetString()!.Split('/')[^1]);
         else if (schema.TryGetProperty("allOf", out var allOf) && allOf.GetArrayLength() == 1)
             schema = allOf[0];
         else return schema;
@@ -606,11 +607,103 @@ Check(Default("preferred").GetProperty("raw_limit").GetInt64() == 90071992547409
 Check(JsonSerializer.Deserialize<Page>("""{"next":null}""", web) is { Flag: null, Amount: null, Stage: null, Labels: null }, "schema defaults do not initialize DTOs");
 using var paged = await client.GetAsync("/pager");
 Check(paged.IsSuccessStatusCode, "schema defaults do not initialize omitted query values");
+
+// A uuid path parameter is constrained in the route (a segment that is not a uuid is a 404 of the route); the document keeps the contract's path.
+using (var notUuid = await client.PutAsJsonAsync("/holders/not-a-guid", new { key = "k", ids = new[] { "11111111-1111-4111-8111-111111111111" } }))
+{
+    Check(notUuid.StatusCode == System.Net.HttpStatusCode.NotFound, "a path segment that is not a uuid is a 404 of the route: " + (int)notUuid.StatusCode);
+}
+using (var uuid = await client.PutAsJsonAsync("/holders/11111111-1111-4111-8111-111111111111", new { key = "k", ids = new[] { "11111111-1111-4111-8111-111111111111" } }))
+{
+    Check(uuid.StatusCode == System.Net.HttpStatusCode.OK, "a uuid segment reaches the endpoint: " + (int)uuid.StatusCode);
+}
+Check(paths.TryGetProperty("/holders/{holderId}", out var holderPath), "the document names the route without its constraint");
+Check(holderPath.GetProperty("put").GetProperty("description").GetString() == "Stores a holder; the holder id of the route is a uuid.", "the @doc of the operation is its description");
+var holderOperation = holderPath.GetProperty("put");
+var holderIn = Resolve(holderOperation.GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema")).GetProperty("properties");
+var holderOut = Resolve(holderOperation.GetProperty("responses").GetProperty("200").GetProperty("content").GetProperty("application/json").GetProperty("schema")).GetProperty("properties");
+Check(holderIn.GetProperty("key").GetProperty("writeOnly").GetBoolean(), "writeOnly of a property is in its schema");
+Check(holderOut.GetProperty("id").GetProperty("readOnly").GetBoolean(), "a property visible only on read is readOnly");
+Check(!holderOut.GetProperty("trace").TryGetProperty("readOnly", out _), "a property a client may also send as a query is not readOnly");
+Check(holderIn.GetProperty("ids").GetProperty("uniqueItems").GetBoolean() && holderIn.GetProperty("ids").GetProperty("items").GetProperty("format").GetString() == "uuid", "a list says its items are uuid and distinct");
+Check(holderIn.GetProperty("maybeIds").GetProperty("items").GetProperty("format").GetString() == "uuid", "a list that may be null says its items are uuid");
+Check(holderIn.GetProperty("nestedIds").GetProperty("items").GetProperty("format").GetString() == "uuid", "a list that is a nullable alias that may be null again says its items are uuid");
+Check(Resolve(holderIn.GetProperty("refs")).GetProperty("oneOf").EnumerateArray().Count(branch => branch.GetProperty("properties").GetProperty("value").GetProperty("items").GetProperty("format").GetString() == "uuid") == 2, "each array case of a tagged union keeps the item format");
+Check(holderIn.GetProperty("twice").GetProperty("items").GetProperty("format").GetString() == "uuid", "two branches that resolve to the same list keep the item format");
+Check(holderIn.GetProperty("ids").GetProperty("description").GetString() == "Distinct holder ids.", "the @doc of a property is its description");
+var holdersQuery = paths.GetProperty("/holders").GetProperty("get").GetProperty("parameters").EnumerateArray().Single(parameter => parameter.GetProperty("name").GetString() == "ids");
+Check(holdersQuery.GetProperty("schema").GetProperty("items").GetProperty("format").GetString() == "uuid", "the items of an exploded query list say they are uuid");
+var longQuery = paths.GetProperty("/holders").GetProperty("get").GetProperty("parameters").EnumerateArray().Single(parameter => parameter.GetProperty("name").GetString() == "longIds");
+Check(longQuery.GetProperty("schema").GetProperty("items").GetProperty("format").GetString() == "uuid", "a list item scalar with a length too large for the output is not refused when only its format is asked");
+var kindHeader = paths.GetProperty("/holder-kind").GetProperty("get").GetProperty("parameters").EnumerateArray().Single(parameter => parameter.GetProperty("name").GetString() == "X-Holder-Kind");
+Check(kindHeader.GetProperty("description").GetString() == "Fixes the kind of the holder.", "the @doc of a fixed request header is its description");
+using (var compact = await client.PutAsJsonAsync("/holders/11111111111141118111111111111111", new { key = "k", ids = new[] { "11111111-1111-4111-8111-111111111111" } }))
+{
+    // The route constraint is ASP.NET Core's `guid`, which reads the compact form of a GUID too; a segment it does not read does not match the route.
+    Check(compact.StatusCode == System.Net.HttpStatusCode.OK, "the guid route constraint admits the compact form of a GUID: " + (int)compact.StatusCode);
+}
+Check(JsonSerializer.Deserialize<NumberLists>("[null]", web) is NumberLists.Nullable { Value: [null] },
+    "CLR Nullable<int> distinguishes nullable items from strict integer items");
+Check(JsonSerializer.Deserialize<BranchListsCreateOrUpdate>("[null]", web) is BranchListsCreateOrUpdate.Nullable { Value: [null] },
+    "the generated union-item guard distinguishes nullable items from strict union items");
+foreach (var kind in new[] { "ids", "keys" })
+{
+    // Cases of one C# type are told apart by the tag, so each is read and written as the case it is.
+    using var tagged = await client.PutAsJsonAsync("/holders/11111111-1111-4111-8111-111111111111", new { key = "k", ids = new[] { "11111111-1111-4111-8111-111111111111" }, refs = new { kind, value = new[] { "22222222-2222-4222-8222-222222222222" } } });
+    Check(tagged.StatusCode == System.Net.HttpStatusCode.OK, "a tagged union case " + kind + " with a list is read: " + (int)tagged.StatusCode);
+    var answer = JsonDocument.Parse(await tagged.Content.ReadAsStringAsync()).RootElement;
+    Check(!answer.TryGetProperty("key", out _), "a property the client only writes is not in the answer, whose model does not have it: " + answer);
+    var echoed = answer.GetProperty("refs");
+    Check(echoed.GetProperty("kind").GetString() == kind && echoed.GetProperty("value")[0].GetString() == "22222222-2222-4222-8222-222222222222", "the case " + kind + " is written back as itself: " + echoed);
+}
+void CheckPropertyFlags(JsonElement document)
+{
+    var components = document.GetProperty("components").GetProperty("schemas");
+    var operation = document.GetProperty("paths").GetProperty("/metadata").GetProperty("post");
+    var input = ResolveIn(operation.GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema"), components).GetProperty("properties");
+    var output = ResolveIn(operation.GetProperty("responses").GetProperty("200").GetProperty("content").GetProperty("application/json").GetProperty("schema"), components).GetProperty("properties");
+    var original = output.GetProperty("original");
+    Check(original.GetProperty("description").GetString() == "Original metadata.", "@doc stays on the read-only property itself");
+    if (original.TryGetProperty("allOf", out var reference))
+        Check(!reference[0].TryGetProperty("description", out _), "@doc is not duplicated on the wrapped reference");
+    Check(!ResolveIn(original, components).TryGetProperty("description", out _), "@doc does not change the reused component");
+    var ordinaryInput = input.GetProperty("ordinary");
+    Check(!ordinaryInput.TryGetProperty("uniqueItems", out _) && !ResolveIn(ordinaryInput, components).TryGetProperty("uniqueItems", out _),
+        "uniqueItems is ignored on a non-array property and its component");
+    var hasReferencedProperty = false;
+    foreach (var (site, plain, flag) in new[]
+    {
+        (input.GetProperty("submission"), input.GetProperty("ordinary"), "writeOnly"),
+        (output.GetProperty("original"), output.GetProperty("ordinary"), "readOnly"),
+        (output.GetProperty("originalMode"), output.GetProperty("mode"), "readOnly"),
+    })
+    {
+        Check(site.TryGetProperty(flag, out var marked) && marked.GetBoolean(), flag + " is on the property use: " + site);
+        var ordinary = ResolveIn(plain, components);
+        Check(!plain.TryGetProperty(flag, out _) && !ordinary.TryGetProperty(flag, out _),
+            flag + " does not change an unmarked property or its component: " + ordinary);
+        var underlying = ResolveIn(site, components);
+        if (site.TryGetProperty("$ref", out _) || site.TryGetProperty("allOf", out _))
+        {
+            hasReferencedProperty = true;
+            Check(!underlying.TryGetProperty(flag, out _), flag + " does not change the referenced schema: " + underlying);
+        }
+        var shape = underlying.TryGetProperty("enum", out _) ? "enum" : "properties";
+        Check(JsonElement.DeepEquals(underlying.GetProperty(shape), ordinary.GetProperty(shape)),
+            flag + " use still describes the same underlying type");
+    }
+    Check(hasReferencedProperty, "this fixture exercises a flagged property that references a component");
+}
+Check(!typeof(MetadataInput).GetProperty(nameof(MetadataInput.Ordinary))!.IsDefined(typeof(Synthetic.ContractsOpenApi.UniqueItemsAttribute), false),
+    "non-array properties do not get a UniqueItems attribute");
+CheckPropertyFlags(doc.RootElement);
 using (var feResponse = await client.GetAsync("/openapi/fe.json"))
 {
     var feText = await feResponse.Content.ReadAsStringAsync();
     Check(feResponse.IsSuccessStatusCode && feText.Contains("\"/ping\"", StringComparison.Ordinal), "the FastEndpoints.OpenApi document describes every operation, including one with no parameter and no body: " + (int)feResponse.StatusCode);
     Check(!feText.Contains("secret-default-fixture-", StringComparison.Ordinal), "no secret fixture value reaches FastEndpoints.OpenApi");
+    using var feDocument = JsonDocument.Parse(feText);
+    CheckPropertyFlags(feDocument.RootElement);
 }
 
 Console.WriteLine("wire and OpenAPI regressions passed");
@@ -811,6 +904,37 @@ public sealed class TicketEndpoint : TicketEndpointBase
 {
     protected override void ConfigureAccess() => AllowAnonymous();
     protected override Task<TicketResult> AnswerAsync(TicketRequest request, CancellationToken ct) => Task.FromResult<TicketResult>(new TicketResult.Ok(request.Body!));
+}
+
+public sealed class PutHolderEndpoint : PutHolderEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PutHolderResult> AnswerAsync(PutHolderRequest request, CancellationToken ct) => Task.FromResult<PutHolderResult>(new PutHolderResult.Ok(request.Body!.Refs is { } refs ? new HolderView { Id = "h", Trace = "t", Ids = request.Body.Ids, Refs = refs } : new HolderView { Id = "h", Trace = "t", Ids = request.Body.Ids }));
+}
+
+public sealed class ListHoldersEndpoint : ListHoldersEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ListHoldersResult> AnswerAsync(ListHoldersRequest request, CancellationToken ct) => Task.FromResult<ListHoldersResult>(new ListHoldersResult.Ok([]));
+}
+
+public sealed class HolderKindEndpoint : HolderKindEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<HolderKindResult> AnswerAsync(global::FastEndpoints.EmptyRequest request, CancellationToken ct) => Task.FromResult<HolderKindResult>(new HolderKindResult.NoContent());
+}
+
+public sealed class ExchangeMetadataEndpoint : ExchangeMetadataEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<ExchangeMetadataResult> AnswerAsync(ExchangeMetadataRequest request, CancellationToken ct) =>
+        Task.FromResult<ExchangeMetadataResult>(new ExchangeMetadataResult.Ok(new MetadataOutput
+        {
+            Original = request.Body!.Ordinary,
+            Ordinary = request.Body.Ordinary,
+            OriginalMode = RevisionMode.Standard,
+            Mode = RevisionMode.Alternate,
+        }));
 }
 
 public sealed class PingEndpoint : PingEndpointBase

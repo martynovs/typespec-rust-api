@@ -1,5 +1,10 @@
 # Changes
 
+**0.8.5**
+- C#: OpenAPI carries operation, parameter and property descriptions, list item formats, and `uniqueItems` on arrays. `readOnly`, `writeOnly`, and descriptions stay on the property that declares them without changing shared schemas.
+- C#: untagged collection cases with identical readers are refused rather than generating a converter that rejects every matching value as ambiguous. Tagged collection cases keep their own item formats.
+- **Routing change:** C# UUID path parameters use ASP.NET Core’s `:guid` constraint. An invalid GUID no longer reaches that endpoint; the OpenAPI path remains unchanged.
+
 **0.8.4**
 - C#: generated OpenAPI no longer adds an undeclared `400` response or appends request-validation prose to a declared response. The `Statuses` summary distinguishes contract statuses from responses sent by generated request-rejection hooks.
 

@@ -42,6 +42,7 @@ public sealed partial class PublicCheckoutSnapshotHttpResponse
     /// </summary>
     [global::System.Text.Json.Serialization.JsonPropertyName("payments")]
     [global::System.ComponentModel.DataAnnotations.MaxLength(50)]
+    [global::System.ComponentModel.Description("Up to 50 newest recognized payments ordered by (recognizedAt DESC, recognitionOrder DESC, eventId DESC).")]
     public required global::System.Collections.Generic.IReadOnlyList<global::Example.Contracts.Common.PublicPaymentHttpResponse> Payments { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("paymentsNextCursor")]
@@ -53,6 +54,7 @@ public sealed partial class PublicCheckoutSnapshotHttpResponse
     /// </summary>
     [global::System.Text.Json.Serialization.JsonPropertyName("observedPayments")]
     [global::System.ComponentModel.DataAnnotations.MaxLength(50)]
+    [global::System.ComponentModel.Description("Up to 50 newest observed payments, newest first.")]
     public required global::System.Collections.Generic.IReadOnlyList<global::Example.Contracts.Common.PublicObservedPaymentHttpResponse> ObservedPayments { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("observedPaymentsNextCursor")]
@@ -64,5 +66,6 @@ public sealed partial class PublicCheckoutSnapshotHttpResponse
     /// </summary>
     [global::System.Text.Json.Serialization.JsonPropertyName("cancelled")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [global::System.ComponentModel.Description("Present, and true, only for a cancelled invoice. Such a snapshot has no payment options, quote or instruction: the page shows the cancellation message only.")]
     public bool? Cancelled { get; init; }
 }

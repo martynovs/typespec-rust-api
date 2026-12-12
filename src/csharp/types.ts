@@ -4,7 +4,7 @@ import {
   getDoc, getFormat, getMaxItemsAsNumeric, getMaxLengthAsNumeric, getMaxValue, getMaxValueAsNumeric, getMaxValueExclusive, getMaxValueExclusiveAsNumeric,
   getMinItemsAsNumeric, getMinLengthAsNumeric, getMinValue, getMinValueAsNumeric, getMinValueExclusive, getMinValueExclusiveAsNumeric,
   $maxValue, $maxValueExclusive, $minValue, $minValueExclusive,
-  getNamespaceFullName, getPattern, getSummary, getEncode, getTypeName, resolveEncodedName, type Enum, type Model, type ModelProperty, type Namespace, type Program, type Type, type Union, type UnionVariant,
+  getLifecycleVisibilityEnum, getNamespaceFullName, getPattern, getVisibilityForClass, getSummary, getEncode, getTypeName, resolveEncodedName, type Enum, type Model, type ModelProperty, type Namespace, type Program, type Type, type Union, type UnionVariant,
 } from "@typespec/compiler";
 import { SyntaxKind } from "@typespec/compiler/ast";
 import { createMetadataInfo, getVisibilitySuffix, Visibility } from "@typespec/http";
@@ -35,6 +35,22 @@ export interface Ref {
   /** The one text the type allows (a literal, or a model that states a `const`), when it allows only one. */
   constant?: string;
   literal?: number | boolean | null;
+}
+
+/** The list model of a type that is a list or a list or null (`X[] | null`). */
+export function listModelOf(type: Type): Model | undefined {
+  if (type.kind === "Model") return type.indexer ? type : undefined;
+  if (type.kind !== "Union") return undefined;
+  // (Two branches that resolve to the same list are one list.)
+  const lists = [...new Set([...type.variants.values()].map((v) => listModelOf(v.type)).filter((l): l is Model => l !== undefined))];
+  return lists.length === 1 ? lists[0] : undefined;
+}
+
+/** The CLR reader type, ignoring reference annotations but retaining Nullable<T> for value-type items. */
+function readerTypeKey(ref: Ref): string {
+  const child = ref.collection;
+  if (!child) return ref.code;
+  return `${child.kind}<${readerTypeKey(child.item)}${child.nullable && child.item.value ? "?" : ""}>`;
 }
 
 /** Collection path to a generated union: A/D denote nullable array items/dictionary values. */
@@ -707,14 +723,32 @@ export class CSharpWriter {
       variants = [...union.variants.entries()].map(([key, variant]) => [key, variant] as [string | symbol, Type]);
     }
     return this.sumTypeOf(identity, t.name ? t.namespace : this.hintNamespace, name, t.name ? getDoc(this.program, t) ?? "" : "", tag, (allocate) => {
-      return variants.map(([key, type], index) => {
+      const cases = variants.map(([key, type], index) => {
         const caseName = allocate(typeof key === "string" ? member(key) : type.kind === "Model" && type.name ? member(type.name) : `Variant${index + 1}`);
         const hint = `${name}${caseName}`;
         const empty = !tag && type.kind === "Model" && !type.name && !type.baseModel && !type.indexer && !type.properties.size;
         const ref = empty ? this.model(type, hint, true) : this.ref(type, type, hint);
         const declaresTag = !!tag && tag.envelope === "none" && this.declaresProperty(type, tag.property);
-        return { ref, caseName, key: typeof key === "string" ? key : undefined, declaresTag, nullable: isNullable(type), nullOnly: ref.literal === null };
+        const list = listModelOf(type);
+        const itemType = list?.indexer?.key.name === "integer" ? list.indexer.value : undefined;
+        const itemFormat = ref.kind === "array" && ref.item?.kind === "string" && itemType ? this.formatOf(itemType) ?? ref.item.json?.format : undefined;
+        return { ref, caseName, key: typeof key === "string" ? key : undefined, declaresTag, nullable: isNullable(type), nullOnly: ref.literal === null, itemFormat };
       });
+      if (!tag) {
+        // Untagged variants with identical readers would match the same values and make every match ambiguous.
+        const seen = new Map<string, string>();
+        const types = new Map<Type, string>();
+        cases.forEach((c, index) => {
+          const type = variants[index][1];
+          // The converter ignores OpenAPI formats, but applies explicit null guards along paths to generated unions.
+          const identity = c.ref.collection ? JSON.stringify([readerTypeKey(c.ref), unionItems(c.ref)]) : undefined;
+          const earlier = types.get(type) ?? (identity === undefined ? undefined : seen.get(identity));
+          if (earlier !== undefined) throw new Refusal(`${name}: the variants ${earlier} and ${c.caseName} of the union take the same values (${c.ref.code}), so a value would be both and none could be read: write one type, or tag the union with @discriminated`);
+          types.set(type, c.caseName);
+          if (identity !== undefined) seen.set(identity, c.caseName);
+        });
+      }
+      return cases;
     });
   }
 
@@ -737,7 +771,7 @@ export class CSharpWriter {
       const jsonLiteral = (c: SumCase) => literalOf(c.ref) === undefined ? "null" : q(JSON.stringify(literalOf(c.ref)));
       const schemaItems = (c: SumCase) => {
         const shape = unionItems(c.ref);
-        return shape && /[AD]/.test(shape) ? `, items: ${q(shape)}` : "";
+        return (shape && /[AD]/.test(shape) ? `, items: ${q(shape)}` : "") + (c.itemFormat ? `, itemFormat: ${q(c.itemFormat)}` : "");
       };
       const checkedItems = (c: SumCase, value: string) => {
         const invalid = invalidUnionItems(unionItems(c.ref), "items!");
@@ -1123,6 +1157,23 @@ export class CSharpWriter {
   }
 
   /** What a property, a parameter or a body says of its type that the schema holds: the limits of its kind. A scalar of the contract states limits for each use of it: the use's own come first. */
+  /** The format a text type states (`@format`), read without its limits: a limit the output does not write is not checked here (a list item is only asked its format). */
+  formatOf(target: Type): string | undefined {
+    const unwrap = (x: Type): Type => {
+      if (x.kind !== "Union") return x;
+      const variants = flattenUnion(x).filter(([, v]) => !isNull(v.type));
+      return variants.length === 1 ? unwrap(variants[0][1].type) : x;
+    };
+    const underlying = unwrap(target.kind === "ModelProperty" ? target.type : target);
+    const own = getFormat(this.program, target);
+    if (own !== undefined) return own;
+    for (let s = underlying.kind === "Scalar" ? underlying : undefined; s && s.namespace?.name !== "TypeSpec"; s = s.baseScalar) {
+      const f = getFormat(this.program, s);
+      if (f !== undefined) return f;
+    }
+    return undefined;
+  }
+
   limits(target: Type, ref: Ref, where = getTypeName(target)): Limits {
     const p = this.program;
     const chain: Type[] = [target];
@@ -1243,6 +1294,26 @@ export class CSharpWriter {
       this.registryUsed = true;
       attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Format(${q(format)})]`);
     }
+    // The schema of a property says when it is only read or only written: `@extension("writeOnly", true)` (a credential), `@extension("readOnly", true)`, or a property visible only on read (`@visibility(Lifecycle.Read)`).
+    const extensions = getExtensions(this.program, p) as ReadonlyMap<string, unknown>;
+    // (Read only is decided by TypeSpec's own lifecycle of the property: a property that is also a Query, Create, Update or Delete one is sent by clients too, whatever payload it is in.)
+    const lifecycle = getLifecycleVisibilityEnum(this.program);
+    const modifiers = getVisibilityForClass(this.program, p, lifecycle);
+    const readOnly = extensions.get("readOnly") === true || (modifiers.size === 1 && modifiers.has(lifecycle.members.get("Read")!));
+    // What the contract says of the property (`@doc`) is in its schema too.
+    const propertyDescription = getDoc(this.program, p);
+    if (propertyDescription) attrs.push(`[global::System.ComponentModel.Description(${q(propertyDescription)})]`);
+    // A list says what its items are and that they are distinct: C# has no type for either (`Uuid[]` is text items, and a set is a list).
+    if (type.kind === "array" && extensions.get("uniqueItems") === true) { this.registryUsed = true; attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.UniqueItems]`); }
+    const list = listModelOf(p.type);
+    const itemType = list?.indexer?.key.name === "integer" ? list.indexer.value : undefined;
+    const itemFormat = type.kind === "array" && type.item?.kind === "string" && itemType ? this.formatOf(itemType) ?? type.item.json?.format : undefined;
+    if (itemFormat) {
+      this.registryUsed = true;
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.ItemFormat(${q(itemFormat)})]`);
+    }
+    if (extensions.get("writeOnly") === true) { this.registryUsed = true; attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.WriteOnly]`); }
+    else if (readOnly) { this.registryUsed = true; attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.ReadOnly]`); }
     return this.modelProperty(doc, attrs, type, n, optional, nullable);
   }
 
@@ -1297,7 +1368,7 @@ function uniqueName(name: string, used: Set<string>): string {
 interface SchemaScope { id: string; ns: Namespace | undefined }
 
 /** One variant of a sum type: its type, the name of its case, the value of the tag that picks it, and whether the variant states the tag itself. */
-interface SumCase { ref: Ref; caseName: string; key: string | undefined; declaresTag: boolean; nullable?: boolean; nullOnly?: boolean }
+interface SumCase { ref: Ref; caseName: string; key: string | undefined; declaresTag: boolean; nullable?: boolean; nullOnly?: boolean; itemFormat?: string }
 
 /** Whether a JSON Schema allows null: it says so by a `null` among its types or its alternatives. */
 function schemaNullable(js: Record<string, any>): boolean {

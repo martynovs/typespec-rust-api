@@ -63,7 +63,7 @@ public abstract class CreatePaymentEndpointBase : global::FastEndpoints.Endpoint
         return Send.ResultAsync(result.ToHttpResult());
     }
 
-    private static void SetParameter(global::Microsoft.OpenApi.OpenApiOperation operation, string name, global::Microsoft.OpenApi.ParameterLocation location, bool required, global::Microsoft.OpenApi.OpenApiSchema schema)
+    private static void SetParameter(global::Microsoft.OpenApi.OpenApiOperation operation, string name, global::Microsoft.OpenApi.ParameterLocation location, bool required, global::Microsoft.OpenApi.OpenApiSchema schema, string? description = null)
     {
         var parameter = global::System.Linq.Enumerable.FirstOrDefault(global::System.Linq.Enumerable.OfType<global::Microsoft.OpenApi.OpenApiParameter>(operation.Parameters!), p => string.Equals(p.Name, name, global::System.StringComparison.OrdinalIgnoreCase) && p.In == location);
         if (parameter is null)
@@ -74,5 +74,9 @@ public abstract class CreatePaymentEndpointBase : global::FastEndpoints.Endpoint
 
         parameter.Required = required;
         parameter.Schema = schema;
+        if (description is not null)
+        {
+            parameter.Description = description;
+        }
     }
 }

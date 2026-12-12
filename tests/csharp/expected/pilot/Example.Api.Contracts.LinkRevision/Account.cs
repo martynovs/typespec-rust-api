@@ -7,6 +7,7 @@ namespace Example.Api.Contracts.LinkRevision;
 public sealed partial class Account
 {
     [global::System.Text.Json.Serialization.JsonPropertyName("id")]
+    [global::Example.Api.Contracts.ContractsOpenApi.ReadOnly]
     public required string Id { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("name")]

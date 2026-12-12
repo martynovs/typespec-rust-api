@@ -37,6 +37,36 @@ public static class ContractsOpenApi
         public string Value { get; }
     }
 
+    /// <summary>On a list property whose items are text with a format (<c>uuid</c>): the schema of the items says it.</summary>
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class ItemFormatAttribute : global::System.Attribute
+    {
+        public ItemFormatAttribute(string value)
+        {
+            Value = value;
+        }
+
+        public string Value { get; }
+    }
+
+    /// <summary>On a list property whose items the contract states are distinct: the schema says <c>uniqueItems</c>.</summary>
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class UniqueItemsAttribute : global::System.Attribute
+    {
+    }
+
+    /// <summary>On a property that is only sent to the server (a credential): the schema of the property says <c>writeOnly</c>.</summary>
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class WriteOnlyAttribute : global::System.Attribute
+    {
+    }
+
+    /// <summary>On a property that is only sent by the server: the schema of the property says <c>readOnly</c>.</summary>
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class ReadOnlyAttribute : global::System.Attribute
+    {
+    }
+
     /// <summary>The declared schema bounds when CLR validation clips them to its integral domain.</summary>
     [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
     public sealed class RangeBoundsAttribute : global::System.Attribute
@@ -94,7 +124,7 @@ public static class ContractsOpenApi
     [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
     public sealed class UnionCaseAttribute : global::System.Attribute
     {
-        public UnionCaseAttribute(global::System.Type type, string? tagValue, string? literal, bool nullable = false, bool nullOnly = false, string? items = null)
+        public UnionCaseAttribute(global::System.Type type, string? tagValue, string? literal, bool nullable = false, bool nullOnly = false, string? items = null, string? itemFormat = null)
         {
             Type = type;
             TagValue = tagValue;
@@ -102,6 +132,7 @@ public static class ContractsOpenApi
             Nullable = nullable;
             NullOnly = nullOnly;
             Items = items;
+            ItemFormat = itemFormat;
         }
 
         public global::System.Type Type { get; }
@@ -110,6 +141,7 @@ public static class ContractsOpenApi
         public bool Nullable { get; }
         public bool NullOnly { get; }
         public string? Items { get; }
+        public string? ItemFormat { get; }
     }
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
@@ -226,7 +258,9 @@ public static class ContractsOpenApi
         {
             var provider = property.AttributeProvider;
             if (provider?.IsDefined(typeof(DefaultJsonAttribute), inherit: false) != true &&
-                provider?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true) continue;
+                provider?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true &&
+                provider?.IsDefined(typeof(ReadOnlyAttribute), inherit: false) != true &&
+                provider?.IsDefined(typeof(WriteOnlyAttribute), inherit: false) != true) continue;
             schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();
             schema.Metadata[PropertyMetadata] = info;
             break;
@@ -246,6 +280,16 @@ public static class ContractsOpenApi
             schema.Type = wire.Type;
             schema.Enum = wire.Enum;
             schema.Format = null;
+        }
+
+        if (attributes?.GetCustomAttributes(typeof(UniqueItemsAttribute), inherit: false).Length > 0)
+        {
+            schema.UniqueItems = true;
+        }
+
+        if (attributes?.GetCustomAttributes(typeof(ItemFormatAttribute), inherit: false) is [ItemFormatAttribute itemFormat] && schema.Items is global::Microsoft.OpenApi.OpenApiSchema itemSchema)
+        {
+            itemSchema.Format = itemFormat.Value;
         }
 
         if (attributes?.GetCustomAttributes(typeof(FormatAttribute), inherit: false) is [FormatAttribute format])
@@ -274,8 +318,17 @@ public static class ContractsOpenApi
             var provider = property.AttributeProvider;
             var statedDefault = provider?.GetCustomAttributes(typeof(DefaultJsonAttribute), inherit: false) is [DefaultJsonAttribute value] ? value : null;
             var nullableEnum = provider?.GetCustomAttributes(typeof(NullableEnumAttribute), inherit: false) is [NullableEnumAttribute choices] ? choices : null;
-            if (statedDefault is null && nullableEnum is null) continue;
+            var readOnly = provider?.IsDefined(typeof(ReadOnlyAttribute), inherit: false) == true;
+            var writeOnly = provider?.IsDefined(typeof(WriteOnlyAttribute), inherit: false) == true;
+            if (statedDefault is null && nullableEnum is null && !readOnly && !writeOnly) continue;
             var use = current is global::Microsoft.OpenApi.OpenApiSchema concrete ? (global::Microsoft.OpenApi.OpenApiSchema)concrete.CreateShallowCopy() : new global::Microsoft.OpenApi.OpenApiSchema { AllOf = [current] };
+            if (current is global::Microsoft.OpenApi.OpenApiSchemaReference reference && reference.Reference.Description is { } description)
+            {
+                var copy = (global::Microsoft.OpenApi.OpenApiSchemaReference)reference.CreateShallowCopy();
+                copy.Reference.Description = null;
+                use.AllOf = [copy];
+                use.Description = description;
+            }
             if (nullableEnum is not null)
             {
                 use.Type = global::Microsoft.OpenApi.JsonSchemaType.String | global::Microsoft.OpenApi.JsonSchemaType.Null;
@@ -283,6 +336,8 @@ public static class ContractsOpenApi
                 use.Enum = [..global::System.Linq.Enumerable.Select(global::System.Text.Json.Nodes.JsonNode.Parse(nullableEnum.Json)!.AsArray(), item => item!)];
             }
             if (statedDefault is not null) use.Default = global::System.Text.Json.Nodes.JsonNode.Parse(statedDefault.Json);
+            if (readOnly) use.ReadOnly = true;
+            if (writeOnly) use.WriteOnly = true;
             properties[property.Name] = use;
         }
     }
@@ -464,6 +519,18 @@ public static class ContractsOpenApi
         }
     }
 
+    internal static global::Microsoft.OpenApi.IOpenApiSchema WithItemFormat(global::Microsoft.OpenApi.IOpenApiSchema schema, string format)
+    {
+        // The items of a list that is one case of a union say what they are: copy the use rather than changing a shared schema.
+        var node = schema is global::Microsoft.OpenApi.OpenApiSchemaReference reference ? reference.RecursiveTarget : schema;
+        if (node is not global::Microsoft.OpenApi.OpenApiSchema { Items: global::Microsoft.OpenApi.OpenApiSchema item } concrete) return schema;
+        var copy = (global::Microsoft.OpenApi.OpenApiSchema)concrete.CreateShallowCopy();
+        var items = (global::Microsoft.OpenApi.OpenApiSchema)item.CreateShallowCopy();
+        items.Format = format;
+        copy.Items = items;
+        return copy;
+    }
+
     internal static global::Microsoft.OpenApi.IOpenApiSchema DescribeUnionItems(global::Microsoft.OpenApi.IOpenApiSchema schema, string shape)
     {
         // CLR collection types erase nullable element annotations; copy the use rather than changing a shared schema.
@@ -493,7 +560,8 @@ public static class ContractsOpenApi
         {
             var inner = @case.NullOnly ? new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Null } :
                 @case.Literal is { } literal ? LiteralSchema(literal) : await context.GetOrCreateSchemaAsync(@case.Type, null, ct);
-            var payloadSchema = @case.Items is { } items ? DescribeUnionItems(inner, items) : inner;
+            var described = @case.Items is { } items ? DescribeUnionItems(inner, items) : inner;
+            var payloadSchema = @case.ItemFormat is { } itemFormat ? WithItemFormat(described, itemFormat) : described;
             var wire = @case.Nullable && !@case.NullOnly ? new global::Microsoft.OpenApi.OpenApiSchema { AnyOf = [payloadSchema, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Null }] } : payloadSchema;
             var kind = info.Options.GetTypeInfo(@case.Type).Kind;
             global::Microsoft.OpenApi.IOpenApiSchema entry = payloadSchema;

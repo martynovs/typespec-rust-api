@@ -4,7 +4,7 @@ import { resolveRequestVisibility, Visibility, type HttpOperation, type HttpPayl
 import { getExtensions } from "@typespec/openapi";
 import { Refusal } from "../config.js";
 import { binaryBody, elementType, encodeIsTheHeaders, isArray, operationIdOf, readBody, readParameters } from "../typescript/contract.js";
-import { invalidUnionItems, isNullable, literalMismatch, literalOf, unionItems, type CSharpWriter, type Limits, type Ref } from "./types.js";
+import { invalidUnionItems, isNullable, literalMismatch, literalOf, listModelOf, unionItems, type CSharpWriter, type Limits, type Ref } from "./types.js";
 import { member, q, xmlDoc } from "./names.js";
 import { isTaggedUnion } from "./discriminator.js";
 
@@ -12,16 +12,24 @@ const FE = "global::FastEndpoints";
 const OA = "global::Microsoft.OpenApi";
 
 /** A parameter of the operation as the document states it. */
-interface ParamSpec { name: string; location: "Path" | "Query" | "Header"; required: boolean; schema: string }
+/** The format of the items of a list parameter (`Uuid[]`, also when it may be null), read from the type of the parameter. */
+function itemFormatOf(writer: CSharpWriter, type: Type, ref: Ref): string | undefined {
+  if (ref.kind !== "array" || !ref.item) return undefined;
+  const list = listModelOf(type);
+  const item = list?.indexer?.key.name === "integer" ? list.indexer.value : undefined;
+  return item ? writer.formatOf(item) ?? ref.item.json?.format : undefined;
+}
+
+interface ParamSpec { name: string; location: "Path" | "Query" | "Header"; required: boolean; schema: string; description?: string; /** A path parameter that is a text with the format `uuid` (read from the type, not from the schema text): its route segment is constrained. */ uuid?: boolean }
 
 /** The OpenApiSchema of a parameter, as C# code: its type, its format and the limits the contract states. */
-function schemaCode(ref: Ref, l: Limits, where: string, defaultJson?: string, nullable = false): string {
+function schemaCode(ref: Ref, l: Limits, where: string, defaultJson?: string, nullable = false, itemFormat?: string): string {
   const fields: string[] = [];
   const nullType = nullable ? ` | ${OA}.JsonSchemaType.Null` : "";
   const nullEnum = nullable ? ", null!" : "";
   if (defaultJson !== undefined) fields.push(`Default = global::System.Text.Json.Nodes.JsonNode.Parse(${q(defaultJson)})`);
   if (ref.kind === "array" && ref.item) {
-    fields.push(`Type = ${OA}.JsonSchemaType.Array${nullType}`, `Items = ${schemaCode(ref.item, {}, where)}`);
+    fields.push(`Type = ${OA}.JsonSchemaType.Array${nullType}`, `Items = ${schemaCode(ref.item, itemFormat ? { format: itemFormat } : {}, where)}`);
     if (l.minItems !== undefined) fields.push(`MinItems = ${l.minItems}`);
     if (l.maxItems !== undefined) fields.push(`MaxItems = ${l.maxItems}`);
   } else {
@@ -195,6 +203,20 @@ export function writeRegistry(writer: CSharpWriter): void {
     "    public sealed class FormatAttribute : global::System.Attribute", "    {",
     "        public FormatAttribute(string value)", "        {", "            Value = value;", "        }", "",
     "        public string Value { get; }", "    }", "",
+    "    /// <summary>On a list property whose items are text with a format (<c>uuid</c>): the schema of the items says it.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class ItemFormatAttribute : global::System.Attribute", "    {",
+    "        public ItemFormatAttribute(string value)", "        {", "            Value = value;", "        }", "",
+    "        public string Value { get; }", "    }", "",
+    "    /// <summary>On a list property whose items the contract states are distinct: the schema says <c>uniqueItems</c>.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class UniqueItemsAttribute : global::System.Attribute", "    {", "    }", "",
+    "    /// <summary>On a property that is only sent to the server (a credential): the schema of the property says <c>writeOnly</c>.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class WriteOnlyAttribute : global::System.Attribute", "    {", "    }", "",
+    "    /// <summary>On a property that is only sent by the server: the schema of the property says <c>readOnly</c>.</summary>",
+    "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
+    "    public sealed class ReadOnlyAttribute : global::System.Attribute", "    {", "    }", "",
     "    /// <summary>The declared schema bounds when CLR validation clips them to its integral domain.</summary>",
     "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
     "    public sealed class RangeBoundsAttribute : global::System.Attribute", "    {",
@@ -217,14 +239,15 @@ export function writeRegistry(writer: CSharpWriter): void {
     "        public string? Payload { get; }", "    }", "",
     "    [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]",
     "    public sealed class UnionCaseAttribute : global::System.Attribute", "    {",
-    "        public UnionCaseAttribute(global::System.Type type, string? tagValue, string? literal, bool nullable = false, bool nullOnly = false, string? items = null)", "        {",
-    "            Type = type;", "            TagValue = tagValue;", "            Literal = literal;", "            Nullable = nullable;", "            NullOnly = nullOnly;", "            Items = items;", "        }", "",
+    "        public UnionCaseAttribute(global::System.Type type, string? tagValue, string? literal, bool nullable = false, bool nullOnly = false, string? items = null, string? itemFormat = null)", "        {",
+    "            Type = type;", "            TagValue = tagValue;", "            Literal = literal;", "            Nullable = nullable;", "            NullOnly = nullOnly;", "            Items = items;", "            ItemFormat = itemFormat;", "        }", "",
     "        public global::System.Type Type { get; }",
     "        public string? TagValue { get; }",
     "        public string? Literal { get; }",
     "        public bool Nullable { get; }",
     "        public bool NullOnly { get; }",
-    "        public string? Items { get; }", "    }", "",
+    "        public string? Items { get; }",
+    "        public string? ItemFormat { get; }", "    }", "",
     "    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]",
     "    public sealed class UnionItemsAttribute : global::System.Attribute", "    {",
     "        public UnionItemsAttribute(string shape)", "        {", "            Shape = shape;", "        }", "",
@@ -281,7 +304,9 @@ export function writeRegistry(writer: CSharpWriter): void {
     "        foreach (var property in info.Properties)", "        {",
     "            var provider = property.AttributeProvider;",
     "            if (provider?.IsDefined(typeof(DefaultJsonAttribute), inherit: false) != true &&",
-    "                provider?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true) continue;",
+    "                provider?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true &&",
+    "                provider?.IsDefined(typeof(ReadOnlyAttribute), inherit: false) != true &&",
+    "                provider?.IsDefined(typeof(WriteOnlyAttribute), inherit: false) != true) continue;",
     "            schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();",
     "            schema.Metadata[PropertyMetadata] = info;",
     "            break;", "        }", "",
@@ -296,6 +321,12 @@ export function writeRegistry(writer: CSharpWriter): void {
     "            schema.Type = wire.Type;",
     "            schema.Enum = wire.Enum;",
     "            schema.Format = null;", "        }", "",
+    "        if (attributes?.GetCustomAttributes(typeof(UniqueItemsAttribute), inherit: false).Length > 0)",
+    "        {",
+    "            schema.UniqueItems = true;", "        }", "",
+    "        if (attributes?.GetCustomAttributes(typeof(ItemFormatAttribute), inherit: false) is [ItemFormatAttribute itemFormat] && schema.Items is global::Microsoft.OpenApi.OpenApiSchema itemSchema)",
+    "        {",
+    "            itemSchema.Format = itemFormat.Value;", "        }", "",
     "        if (attributes?.GetCustomAttributes(typeof(FormatAttribute), inherit: false) is [FormatAttribute format])",
     "        {",
     "            schema.Format = format.Value.Length == 0 ? null : format.Value;", "        }", "",
@@ -314,13 +345,23 @@ export function writeRegistry(writer: CSharpWriter): void {
     "            var provider = property.AttributeProvider;",
     "            var statedDefault = provider?.GetCustomAttributes(typeof(DefaultJsonAttribute), inherit: false) is [DefaultJsonAttribute value] ? value : null;",
     "            var nullableEnum = provider?.GetCustomAttributes(typeof(NullableEnumAttribute), inherit: false) is [NullableEnumAttribute choices] ? choices : null;",
-    "            if (statedDefault is null && nullableEnum is null) continue;",
+    "            var readOnly = provider?.IsDefined(typeof(ReadOnlyAttribute), inherit: false) == true;",
+    "            var writeOnly = provider?.IsDefined(typeof(WriteOnlyAttribute), inherit: false) == true;",
+    "            if (statedDefault is null && nullableEnum is null && !readOnly && !writeOnly) continue;",
     `            var use = current is ${OA}.OpenApiSchema concrete ? (${OA}.OpenApiSchema)concrete.CreateShallowCopy() : new ${OA}.OpenApiSchema { AllOf = [current] };`,
+    `            if (current is ${OA}.OpenApiSchemaReference reference && reference.Reference.Description is { } description)`,
+    "            {",
+    `                var copy = (${OA}.OpenApiSchemaReference)reference.CreateShallowCopy();`,
+    "                copy.Reference.Description = null;",
+    "                use.AllOf = [copy];",
+    "                use.Description = description;", "            }",
     "            if (nullableEnum is not null)", "            {",
     `                use.Type = ${OA}.JsonSchemaType.String | ${OA}.JsonSchemaType.Null;`,
     "                use.AllOf = use.OneOf = use.AnyOf = null;",
     "                use.Enum = [..global::System.Linq.Enumerable.Select(global::System.Text.Json.Nodes.JsonNode.Parse(nullableEnum.Json)!.AsArray(), item => item!)];", "            }",
     "            if (statedDefault is not null) use.Default = global::System.Text.Json.Nodes.JsonNode.Parse(statedDefault.Json);",
+    "            if (readOnly) use.ReadOnly = true;",
+    "            if (writeOnly) use.WriteOnly = true;",
     "            properties[property.Name] = use;", "        }", "    }", "",
     `    private static bool MarkUnion(${OA}.OpenApiSchema schema, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)`, "    {",
     "        if (type.IsDefined(typeof(UnionCaseAttribute), inherit: false))", "        {",
@@ -436,6 +477,15 @@ export function writeRegistry(writer: CSharpWriter): void {
     "            copy.OneOf = CopyList(schema.OneOf);",
     "            copy.AnyOf = CopyList(schema.AnyOf);",
     "            return copy;", "        }", "    }", "",
+    `    internal static ${OA}.IOpenApiSchema WithItemFormat(${OA}.IOpenApiSchema schema, string format)`, "    {",
+    "        // The items of a list that is one case of a union say what they are: copy the use rather than changing a shared schema.",
+    `        var node = schema is ${OA}.OpenApiSchemaReference reference ? reference.RecursiveTarget : schema;`,
+    `        if (node is not ${OA}.OpenApiSchema { Items: ${OA}.OpenApiSchema item } concrete) return schema;`,
+    `        var copy = (${OA}.OpenApiSchema)concrete.CreateShallowCopy();`,
+    `        var items = (${OA}.OpenApiSchema)item.CreateShallowCopy();`,
+    "        items.Format = format;",
+    "        copy.Items = items;",
+    "        return copy;", "    }", "",
     `    internal static ${OA}.IOpenApiSchema DescribeUnionItems(${OA}.IOpenApiSchema schema, string shape)`, "    {",
     "        // CLR collection types erase nullable element annotations; copy the use rather than changing a shared schema.",
     "        if (shape.Length == 0) return schema;",
@@ -458,7 +508,8 @@ export function writeRegistry(writer: CSharpWriter): void {
     "        foreach (UnionCaseAttribute @case in cases)", "        {",
     `            var inner = @case.NullOnly ? new ${OA}.OpenApiSchema { Type = ${OA}.JsonSchemaType.Null } :`,
     "                @case.Literal is { } literal ? LiteralSchema(literal) : await context.GetOrCreateSchemaAsync(@case.Type, null, ct);",
-    "            var payloadSchema = @case.Items is { } items ? DescribeUnionItems(inner, items) : inner;",
+    "            var described = @case.Items is { } items ? DescribeUnionItems(inner, items) : inner;",
+    "            var payloadSchema = @case.ItemFormat is { } itemFormat ? WithItemFormat(described, itemFormat) : described;",
     `            var wire = @case.Nullable && !@case.NullOnly ? new ${OA}.OpenApiSchema { AnyOf = [payloadSchema, new ${OA}.OpenApiSchema { Type = ${OA}.JsonSchemaType.Null }] } : payloadSchema;`,
     "            var kind = info.Options.GetTypeInfo(@case.Type).Kind;",
     `            ${OA}.IOpenApiSchema entry = payloadSchema;`,
@@ -517,8 +568,8 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
   const verb = VERBS[http.verb];
   if (!verb) throw new Refusal(`${route}: the method ${http.verb} is not generated to C#`);
   const { params, fixed: texts } = readParameters(program, http, false);
-  const fixed: { name: string; value: string | number | boolean; schema: string }[] = texts.map(({ name, value }) => ({
-    name, value, schema: schemaCode({ code: "string", value: false, kind: "string", json: { type: "string", values: [value] } }, {}, route),
+  const fixed: { name: string; value: string | number | boolean; schema: string; description?: string }[] = texts.map(({ name, value, description }) => ({
+    name, value, description, schema: schemaCode({ code: "string", value: false, kind: "string", json: { type: "string", values: [value] } }, {}, route),
   }));
   const requestMedia = http.parameters.body ? csharpMedia(http.parameters.body, `${route} request`) : [];
   const bodyInput = http.parameters.body ? readBody(http.parameters.body, route, requestMedia.map(mediaKind)) : undefined;
@@ -569,7 +620,7 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
       throw new Refusal(`${route}: the header ${p.name} is a date, which a header holds as an HTTP date: not generated to C# yet`);
     }
     if (p.kind === "header" && !p.optional && !p.repeated && literal !== undefined && literal !== null && !isNullable(p.type)) {
-      fixed.push({ name: p.name, value: literal, schema: schemaCode(type, writer.limits(p.target, type), `${route}: the header ${p.name}`) });
+      fixed.push({ name: p.name, value: literal, schema: schemaCode(type, writer.limits(p.target, type), `${route}: the header ${p.name}`), description: p.description });
       continue;
     }
     const name = member(p.field);
@@ -599,7 +650,7 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     const where = `${route}: the parameter ${p.name}`;
     const limits = writer.limits(p.target, elementRef, where);
     attrs.push(...writer.constraintsOf(limits, elementRef));
-    specs.push({ name: p.name, location: p.kind === "path" ? "Path" : p.kind === "query" ? "Query" : "Header", required: p.kind === "path" || (!p.optional && !lenient), schema: schemaCode(elementRef, limits, where, writer.schemaDefault(p.target), isNullable(p.type)) });
+    specs.push({ name: p.name, location: p.kind === "path" ? "Path" : p.kind === "query" ? "Query" : "Header", required: p.kind === "path" || (!p.optional && !lenient), schema: schemaCode(elementRef, limits, where, writer.schemaDefault(p.target), isNullable(p.type), itemFormatOf(writer, p.type, elementRef)), description: p.description, uuid: p.kind === "path" && elementRef.kind !== "array" && (limits.format ?? elementRef.json?.format) === "uuid" });
     const optional = p.kind !== "path";
     props.push(`${writer.docs && p.description ? xmlDoc([p.description], "    ") : ""}${attrs.map((a) => `    ${a}`).join("\n")}\n    public ${p.kind === "path" ? "required " : ""}${boundCode}${optional ? "?" : ""} ${bound} { get; set; }`);
     if (enumParam) {
@@ -617,7 +668,7 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     }
   }
   for (const h of fixed.filter((h) => !["content-type", "accept"].includes(h.name.toLowerCase()))) {
-    specs.push({ name: h.name, location: "Header", required: true, schema: h.schema });
+    specs.push({ name: h.name, location: "Header", required: true, schema: h.schema, description: h.description });
   }
   let bodyCode: { type: string; required: boolean; media: string[]; literal: ReturnType<typeof literalOf>; items?: string; raw?: string } | undefined;
   if (bodyInput) {
@@ -920,7 +971,7 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     ? [
       "            builder.AddOpenApiOperationTransformer(async (operation, context, ct) =>",
       "            {",
-      ...(specs.length ? ["                operation.Parameters ??= [];", ...specs.map((p) => `                SetParameter(operation, ${q(p.name)}, ${OA}.ParameterLocation.${p.location}, ${p.required ? "true" : "false"}, ${p.schema});`)] : []),
+      ...(specs.length ? ["                operation.Parameters ??= [];", ...specs.map((p) => `                SetParameter(operation, ${q(p.name)}, ${OA}.ParameterLocation.${p.location}, ${p.required ? "true" : "false"}, ${p.schema}${p.description ? `, ${q(p.description)}` : ""});`)] : []),
       ...(bodyCode ? [
         `                operation.RequestBody = new ${OA}.OpenApiRequestBody`,
         "                {",
@@ -941,7 +992,10 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
       "            });",
     ]
     : [];
+  const uuidPathParameters = new Set(specs.filter((p) => p.location === "Path" && p.uuid).map((p) => p.name));
+  const routePattern = http.path.replace(/\{([^}:]+)\}/g, (m, name) => uuidPathParameters.has(name) ? `{${name}:guid}` : m);
   const summary = getSummary(program, http.operation);
+  const operationDescription = getDoc(program, http.operation);
   const doc = writer.docs ? summary ?? getDoc(program, http.operation) : undefined;
   writer.addFile(csNs, `${base}EndpointBase`, [
     `namespace ${csNs};`, "",
@@ -951,9 +1005,11 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     `/// </summary>`,
     `public abstract class ${base}EndpointBase : ${FE}.Endpoint<${request}, ${response}>`, "{",
     `    public const string Route = ${q(http.path)};`, "",
+    // A path parameter that is a uuid is constrained in the route (`{id:guid}`), as ASP.NET Core routes are written: a segment that ASP.NET Core does not read as a GUID does not match this route, so the endpoint, its filters and its hooks do not run (the request is a 404 unless another route matches it). The `guid` constraint also admits the compact and the braced forms of a GUID (it uses `Guid.TryParse`); the parameter reaches the endpoint as the text that was sent. The document keeps `{id}`.
+    ...(routePattern !== http.path ? [`    private const string RoutePattern = ${q(routePattern)};`, ""] : []),
     `    public const string OperationName = ${q(operationId)};`, "",
     "    public sealed override void Configure()", "    {",
-    `        ${verb}(Route);`,
+    `        ${verb}(${routePattern !== http.path ? "RoutePattern" : "Route"});`,
     // FastEndpoints' default binder rejects a DTO with no public properties unless the whole application opts in.
     "        ConfigureAccess();",
     "        Description(builder =>", "        {",
@@ -961,6 +1017,8 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     `                .WithName(OperationName)`,
     ...(tags.length ? [`                .WithTags(${tags.map(q).join(", ")})`] : []),
     ...(summary ? [`                .WithSummary(${q(summary)})`] : []),
+    // What the contract says of the operation (`@doc`) is in the document too.
+    ...(operationDescription ? [`                .WithDescription(${q(operationDescription)})`] : []),
     ...produces.map((p) => `                ${p}`),
     "                ;",
     ...transformer,
@@ -1053,12 +1111,12 @@ function writeOperation(program: Program, writer: CSharpWriter, service: Namespa
     ] : []),
     ...(specs.length ? [
       "",
-      `    private static void SetParameter(${OA}.OpenApiOperation operation, string name, ${OA}.ParameterLocation location, bool required, ${OA}.OpenApiSchema schema)`, "    {",
+      `    private static void SetParameter(${OA}.OpenApiOperation operation, string name, ${OA}.ParameterLocation location, bool required, ${OA}.OpenApiSchema schema, string? description = null)`, "    {",
       `        var parameter = global::System.Linq.Enumerable.FirstOrDefault(global::System.Linq.Enumerable.OfType<${OA}.OpenApiParameter>(operation.Parameters!), p => string.Equals(p.Name, name, global::System.StringComparison.OrdinalIgnoreCase) && p.In == location);`,
       "        if (parameter is null)", "        {",
       `            parameter = new ${OA}.OpenApiParameter { Name = name, In = location };`,
       "            operation.Parameters!.Add(parameter);", "        }", "",
-      "        parameter.Required = required;", "        parameter.Schema = schema;", "    }",
+      "        parameter.Required = required;", "        parameter.Schema = schema;", "        if (description is not null)", "        {", "            parameter.Description = description;", "        }", "    }",
     ] : []),
     ...(answerLines.length ? [
       "",

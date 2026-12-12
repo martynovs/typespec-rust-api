@@ -376,3 +376,47 @@ model Page {
   @query(#{ explode: true }) codes?: int32[] | null = #[1, 2],
   @query(#{ explode: true }) limits?: int64[] = #[9007199254740993],
 ): { @statusCode _: 200; @body body: Page };
+
+@format("uuid") scalar HolderId extends string;
+@maxLength(2147483648) @format("uuid") scalar LongHolderId extends string;
+alias MaybeHolderIds = HolderId[] | null;
+@discriminated(#{ discriminatorPropertyName: "kind", envelopePropertyName: "value" })
+union HolderRefs { ids: HolderId[], keys: HolderId[] }
+union NumberLists { strict: int32[], nullable: (int32 | null)[] }
+union BranchLists { strict: Branch[], nullable: (Branch | null)[] }
+model Holder {
+  @visibility(Lifecycle.Read) id: string;
+  @visibility(Lifecycle.Read, Lifecycle.Query) trace: string;
+  @extension("writeOnly", true) key: string;
+  @doc("Distinct holder ids.") @minItems(1) @extension("uniqueItems", true) ids: HolderId[];
+  maybeIds?: HolderId[] | null;
+  twice?: MaybeHolderIds | MaybeHolderIds;
+  refs?: HolderRefs;
+  nestedIds?: MaybeHolderIds | null;
+  numbers?: NumberLists;
+  branches?: BranchLists;
+}
+model HolderView {
+  @visibility(Lifecycle.Read) id: string;
+  @visibility(Lifecycle.Read, Lifecycle.Query) trace: string;
+  ids: HolderId[];
+  refs?: HolderRefs;
+}
+@doc("Stores a holder; the holder id of the route is a uuid.")
+@route("/holders/{holderId}") @put op putHolder(@path holderId: HolderId, @body body: Holder): { @statusCode _: 200; @body body: HolderView };
+@route("/holders") @get op listHolders(@query(#{ explode: true }) ids?: HolderId[], @query(#{ explode: true }) longIds?: LongHolderId[]): { @statusCode _: 200; @body body: string[] };
+@route("/holder-kind") @get op holderKind(@doc("Fixes the kind of the holder.") @header("X-Holder-Kind") kind: "holder"): { @statusCode _: 204 };
+
+model SharedMetadata { label: string; }
+enum RevisionMode { standard, alternate }
+model MetadataInput {
+  @extension("writeOnly", true) submission: SharedMetadata;
+  @extension("uniqueItems", true) ordinary: SharedMetadata;
+}
+model MetadataOutput {
+  @doc("Original metadata.") @visibility(Lifecycle.Read) original: SharedMetadata;
+  ordinary: SharedMetadata;
+  @visibility(Lifecycle.Read) originalMode: RevisionMode;
+  mode: RevisionMode;
+}
+@route("/metadata") @post op exchangeMetadata(@body body: MetadataInput): { @body body: MetadataOutput };

@@ -12,11 +12,13 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
 {
     public const string Route = "/links/{publicId}/rate-quotes";
 
+    private const string RoutePattern = "/links/{publicId:guid}/rate-quotes";
+
     public const string OperationName = "createActiveRateQuote";
 
     public sealed override void Configure()
     {
-        Post(Route);
+        Post(RoutePattern);
         ConfigureAccess();
         Description(builder =>
         {
@@ -39,7 +41,7 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
                 operation.Parameters ??= [];
                 SetParameter(operation, "publicId", global::Microsoft.OpenApi.ParameterLocation.Path, true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, Format = "uuid", Pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" });
                 SetParameter(operation, "Idempotency-Key", global::Microsoft.OpenApi.ParameterLocation.Header, true, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, MinLength = 1, MaxLength = 255, Pattern = "^(?!\\s*transfer:)(?=.*\\S).*$" });
-                SetParameter(operation, "expand", global::Microsoft.OpenApi.ParameterLocation.Query, false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Array, Items = new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String } });
+                SetParameter(operation, "expand", global::Microsoft.OpenApi.ParameterLocation.Query, false, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Array, Items = new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String } }, "A list parameter: `?expand=a&expand=b`, bound to a list of its element.");
                 operation.RequestBody = new global::Microsoft.OpenApi.OpenApiRequestBody
                 {
                     Required = true,
@@ -86,7 +88,7 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
         return Send.ResultAsync(result.ToHttpResult());
     }
 
-    private static void SetParameter(global::Microsoft.OpenApi.OpenApiOperation operation, string name, global::Microsoft.OpenApi.ParameterLocation location, bool required, global::Microsoft.OpenApi.OpenApiSchema schema)
+    private static void SetParameter(global::Microsoft.OpenApi.OpenApiOperation operation, string name, global::Microsoft.OpenApi.ParameterLocation location, bool required, global::Microsoft.OpenApi.OpenApiSchema schema, string? description = null)
     {
         var parameter = global::System.Linq.Enumerable.FirstOrDefault(global::System.Linq.Enumerable.OfType<global::Microsoft.OpenApi.OpenApiParameter>(operation.Parameters!), p => string.Equals(p.Name, name, global::System.StringComparison.OrdinalIgnoreCase) && p.In == location);
         if (parameter is null)
@@ -97,5 +99,9 @@ public abstract class CreateActiveRateQuoteEndpointBase : global::FastEndpoints.
 
         parameter.Required = required;
         parameter.Schema = schema;
+        if (description is not null)
+        {
+            parameter.Description = description;
+        }
     }
 }

@@ -88,7 +88,7 @@ export interface Op {
   deprecated: boolean;
   params: Param[];
   /** The headers the contract fixes (a literal text), which the client sends and the caller does not give. */
-  fixed: { name: string; value: string }[];
+  fixed: { name: string; value: string; description?: string }[];
   body?: Body;
   /** The media type the contract states for the body, when it states one. */
   bodyMedia?: string;
@@ -215,10 +215,10 @@ export function readParameters(program: Program, op: HttpOperation, client = tru
   }
   const fields = new Set<string>();
   // A header that can only be one text (`content-type: "multipart/form-data"`) is the contract's to send, not the caller's to give.
-  const fixed: { name: string; value: string }[] = [];
+  const fixed: { name: string; value: string; description?: string }[] = [];
   const params: Param[] = op.parameters.parameters.flatMap((p): Param[] => {
     if (p.type === "header" && !p.param.optional && p.param.type.kind === "String") {
-      fixed.push({ name: p.name, value: p.param.type.value });
+      fixed.push({ name: p.name, value: p.param.type.value, description: getDoc(program, p.param) });
       return [];
     }
     const operator = p.type === "path" ? (p as any) : undefined;
