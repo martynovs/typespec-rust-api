@@ -1,5 +1,8 @@
 # Changes
 
+**0.8.6**
+- **Breaking:** C#: an untagged union case is closed (`additionalProperties: false` in OpenAPI, and an unknown member refuses the case when a value is read) only when its model is closed by `@extension("additionalProperties", false)`. A case whose model is open now stays open in both: it accepts and ignores a member it does not list, as the contract says; before, every untagged case was closed. A value that two open cases take is refused, as before for any value two cases take, so `{ id } | { id, count }` with `{"id":"a","count":2}` no longer selects the second case. To keep the older reading, close the overlapping models with `@extension("additionalProperties", false)` or make the union `@discriminated`.
+
 **0.8.5**
 - C#: OpenAPI carries operation, parameter and property descriptions, list item formats, and `uniqueItems` on arrays. `readOnly`, `writeOnly`, and descriptions stay on the property that declares them without changing shared schemas.
 - C#: untagged collection cases with identical readers are refused rather than generating a converter that rejects every matching value as ambiguous. Tagged collection cases keep their own item formats.

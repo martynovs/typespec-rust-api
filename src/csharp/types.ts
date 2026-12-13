@@ -707,7 +707,7 @@ export class CSharpWriter {
   /**
    * A union of types that are not literals: a class that holds one case for each variant, with a converter that reads a value as the variant it is. A union marked
    * `@discriminated` is read by the value of its tag (the variant itself, with envelope `none`, or `{ tag, value }`); another is read as the one variant that takes it (each
-   * is tried, and a value that none or more than one takes is refused), which is why the models of a union are closed.
+   * is tried, and a value that none or more than one takes is refused; a model closed with `additionalProperties: false` refuses a member it does not list, an open one accepts and ignores it, so the variants of an open union must tell apart by their required members or literals).
    */
   private sumType(t: Union, variants: [string | symbol, Type][], hint: string, discriminated: boolean): Ref {
     const suffix = this.visibilitySuffix(t);
@@ -848,16 +848,21 @@ export class CSharpWriter {
         : [
           "", "    private static bool TryRead<T>(" + J + ".JsonElement element, " + J + ".JsonSerializerOptions options, out T? value)", "    {",
           "        try", "        {",
-          "            // Close object cases here, without closing those types when used on their own.",
+          "            // A closed model refuses an unknown member here, as it does on its own; an open one accepts and ignores it.",
           "            var type = options.GetTypeInfo(typeof(T));",
           `            if (element.ValueKind == ${J}.JsonValueKind.Object && type.Kind == ${J}.Serialization.Metadata.JsonTypeInfoKind.Object)`,
           "            {",
           "                var comparison = options.PropertyNameCaseInsensitive ? global::System.StringComparison.OrdinalIgnoreCase : global::System.StringComparison.Ordinal;",
           "                foreach (var property in element.EnumerateObject())", "                {",
           "                    var member = global::System.Linq.Enumerable.FirstOrDefault(type.Properties, p => string.Equals(p.Name, property.Name, comparison));",
-          `                    if (member is null || (property.Value.ValueKind == ${J}.JsonValueKind.Null && (!member.IsSetNullable ||`,
+          "                    if (member is null)", "                    {",
+          "                        // A member the model does not list refuses the case only when the model is closed; an open model accepts and ignores it, as the schema says.",
+          `                        if (type.UnmappedMemberHandling == ${J}.Serialization.JsonUnmappedMemberHandling.Disallow)`, "                        {",
+          "                            value = default;", "                            return false;", "                        }", "",
+          "                        continue;", "                    }", "",
+          `                    if (property.Value.ValueKind == ${J}.JsonValueKind.Null && (!member.IsSetNullable ||`,
           `                        global::System.Linq.Enumerable.Any(global::System.Attribute.GetCustomAttributes(type.Type, typeof(${reg}.WithoutNullAttribute)),`,
-          `                            a => ((${reg}.WithoutNullAttribute)a).Property == member.Name))))`, "                    {",
+          `                            a => ((${reg}.WithoutNullAttribute)a).Property == member.Name)))`, "                    {",
           "                        value = default;", "                        return false;", "                    }", "                }", "            }", "",
           `            value = ${J}.JsonSerializer.Deserialize<T>(element, ${reg}.StrictNumbers(options));`, "            return value is not null;", "        }",
           `        catch (${J}.JsonException)`, "        {", "            value = default;", "            return false;", "        }", "    }",

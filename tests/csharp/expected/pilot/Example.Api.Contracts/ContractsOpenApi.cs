@@ -577,7 +577,7 @@ public static class ContractsOpenApi
             else if (kind == global::System.Text.Json.Serialization.Metadata.JsonTypeInfoKind.Object ||
                 (tag is not null && kind == global::System.Text.Json.Serialization.Metadata.JsonTypeInfoKind.Dictionary))
             {
-                // Copy the case root: an untagged case is closed, but the standalone model is not.
+                // Copy the case root so case-specific changes do not affect the shared model schema.
                 var copy = (global::Microsoft.OpenApi.OpenApiSchema)payloadSchema.CreateShallowCopy();
                 copy.Metadata = inner.Metadata?.TryGetValue(UnionItemsMetadata, out var itemInfo) == true
                     ? new global::System.Collections.Generic.Dictionary<string, object> { [UnionItemsMetadata] = itemInfo } : null;
@@ -586,7 +586,11 @@ public static class ContractsOpenApi
                     StripNull(copy, attribute.Property);
                 if (inner.Metadata?.ContainsKey(PropertyMetadata) == true)
                     ApplyPropertyMetadata(copy, info.Options.GetTypeInfo(@case.Type));
-                if (tag is null) copy.AdditionalPropertiesAllowed = false;
+                if (tag is null)
+                {
+                    // Only a closed model (`@extension("additionalProperties", false)`) closes its case; an open one stays open.
+                    if (info.Options.GetTypeInfo(@case.Type).UnmappedMemberHandling == global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow) copy.AdditionalPropertiesAllowed = false;
+                }
                 else
                 {
                     copy.Properties ??= new global::System.Collections.Generic.Dictionary<string, global::Microsoft.OpenApi.IOpenApiSchema>();

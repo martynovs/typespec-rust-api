@@ -58,7 +58,13 @@ Reject<JsonException>(() => JsonSerializer.Deserialize<BranchCreate>(read, stric
 Check(JsonSerializer.Deserialize<SchemaGroveCreate>($$"""{"branch":{{create}}}""", strict)?.Branch is SchemaBranchCreate.Sprig, "extension union uses Create");
 Check(JsonSerializer.Deserialize<SchemaGrove>($$"""{"branch":{{read}}}""", strict)?.Branch is SchemaBranch.Sprig, "extension union uses Read");
 Reject<JsonException>(() => JsonSerializer.Deserialize<SchemaBranch>(create, strict));
-Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>("""{"length":1,"extra":2}""", strict));
+Check(JsonSerializer.Deserialize<Branch>("""{"length":1,"extra":2}""", strict) is Branch.Twig { Value.Length: 1 }, "an open case accepts and ignores a member it does not list");
+Reject<JsonException>(() => JsonSerializer.Deserialize<ClosedPair>("""{"left":"a","extra":1}""", strict));
+Check(JsonSerializer.Deserialize<ClosedPair>("""{"left":"a"}""", strict) is ClosedPair.L { Value.Left: "a" }, "a closed case reads its own members");
+// Open cases that overlap: a value that both take is refused, as any value two cases take is. Closing the models (additionalProperties false) or a discriminator keeps the older reading.
+Reject<JsonException>(() => JsonSerializer.Deserialize<Overlap>("""{"id":"a","count":2}""", strict));
+Check(JsonSerializer.Deserialize<Overlap>("""{"id":"a"}""", strict) is Overlap.Small, "an open case still takes a value only it fits");
+Check(JsonSerializer.Deserialize<ClosedOverlap>("""{"id":"a","count":2}""", strict) is ClosedOverlap.Large { Value.Count: 2 }, "closing the overlapping models keeps the value on the case that lists every member");
 Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>("""{"length":1,"sprig_id":"a","observed":"b"}""", strict));
 Check(JsonSerializer.Deserialize<Twig>("""{"length":1,"extra":2}""", strict)?.Length == 1, "standalone model remains open");
 Check(JsonSerializer.Deserialize<Branch>("""{"SPRIG_ID":"a","OBSERVED":"b"}""", web) is Branch.Sprig, "case-insensitive option and encoded name");
@@ -66,7 +72,7 @@ Reject<JsonException>(() => JsonSerializer.Deserialize<Branch>("""{"SPRIG_ID":"a
 Check(JsonSerializer.Deserialize<Stamp>("""{"STAMP_ID":"north"}""", web) is Stamp.Value2, "case named value is disambiguated and the encoded literal is matched");
 Check(JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"south"}""", strict) is Stamp.Equals2, "extension scalar constant selects the second case");
 Reject<JsonException>(() => JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"South"}""", strict));
-Reject<JsonException>(() => JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"north","extra":1}""", strict));
+Check(JsonSerializer.Deserialize<Stamp>("""{"stamp_id":"north","extra":1}""", strict) is Stamp.Value2, "an open case accepts and ignores a member it does not list");
 Check(JsonSerializer.Deserialize<MappedStamp>("""{"mode":"value","length":1}""", strict) is MappedStamp.Value2, "extension ref cases reserve Value");
 Check(JsonSerializer.Deserialize<InlineStamp>("""{"mode":"equals","total":3}""", strict) is InlineStamp.Equals2, "extension inline cases reserve generated record members");
 Reject<JsonException>(() => JsonSerializer.Deserialize<Gauge>("""{"tag":"count"}""", strict));
@@ -303,7 +309,9 @@ foreach (var (properties, visible) in new[] { (readGrove, "observed"), (createGr
 {
     var branch = Resolve(properties.GetProperty("branch"));
     var cases = branch.GetProperty("oneOf").EnumerateArray().ToArray();
-    Check(cases.Length == 2 && cases.All(c => !c.GetProperty("additionalProperties").GetBoolean()), "untagged case schemas are closed");
+    Check(cases.Length == 2 && cases.All(c => !c.TryGetProperty("additionalProperties", out var open) || open.GetBoolean()), "untagged case schemas of open models stay open");
+    var closedPair = Resolve(properties.GetProperty("pair")).GetProperty("oneOf").EnumerateArray().ToArray();
+    Check(closedPair.Length == 2 && closedPair.All(c => !c.GetProperty("additionalProperties").GetBoolean()), "untagged case schemas of closed models are closed");
     var sprig = cases.Select(c => c.GetProperty("properties")).Single(p => p.TryGetProperty("sprig_id", out _));
     Check(sprig.TryGetProperty(visible, out _) && Resolve(sprig.GetProperty("next")).GetRawText() == branch.GetRawText(), "recursive union references its visibility-specific wire schema");
     Check(Resolve(properties.GetProperty("branches").GetProperty("items")).GetRawText() == branch.GetRawText(), "array items reference the union wire schema");

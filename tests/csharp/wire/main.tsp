@@ -14,6 +14,15 @@ model Sprig {
 }
 model Twig { length: int32; }
 union Branch { sprig: Sprig, twig: Twig }
+@extension("additionalProperties", false) model ClosedLeft { left: string; }
+@extension("additionalProperties", false) model ClosedRight { right: string; }
+union ClosedPair { l: ClosedLeft, r: ClosedRight }
+model OverlapSmall { id: string; }
+model OverlapLarge { id: string; count: int32; }
+union Overlap { small: OverlapSmall, large: OverlapLarge }
+@extension("additionalProperties", false) model ClosedOverlapSmall { id: string; }
+@extension("additionalProperties", false) model ClosedOverlapLarge { id: string; count: int32; }
+union ClosedOverlap { small: ClosedOverlapSmall, large: ClosedOverlapLarge }
 model Grove {
   branch: Branch;
   branches?: Branch[];
@@ -29,6 +38,9 @@ model Grove {
   emptyGauge?: GaugeOrEmpty;
   mixed?: Mixed;
   flat?: Flat;
+  pair?: ClosedPair;
+  overlap?: Overlap;
+  closedOverlap?: ClosedOverlap;
 }
 @extension("oneOf", #[#{ `$ref`: "#/components/schemas/Sprig" }, #{ `$ref`: "#/components/schemas/Twig" }])
 scalar SchemaBranch;

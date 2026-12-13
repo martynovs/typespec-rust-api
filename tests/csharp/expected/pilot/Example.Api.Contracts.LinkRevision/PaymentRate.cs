@@ -61,7 +61,7 @@ public abstract record PaymentRate
         {
             try
             {
-                // Close object cases here, without closing those types when used on their own.
+                // A closed model refuses an unknown member here, as it does on its own; an open one accepts and ignores it.
                 var type = options.GetTypeInfo(typeof(T));
                 if (element.ValueKind == global::System.Text.Json.JsonValueKind.Object && type.Kind == global::System.Text.Json.Serialization.Metadata.JsonTypeInfoKind.Object)
                 {
@@ -69,9 +69,21 @@ public abstract record PaymentRate
                     foreach (var property in element.EnumerateObject())
                     {
                         var member = global::System.Linq.Enumerable.FirstOrDefault(type.Properties, p => string.Equals(p.Name, property.Name, comparison));
-                        if (member is null || (property.Value.ValueKind == global::System.Text.Json.JsonValueKind.Null && (!member.IsSetNullable ||
+                        if (member is null)
+                        {
+                            // A member the model does not list refuses the case only when the model is closed; an open model accepts and ignores it, as the schema says.
+                            if (type.UnmappedMemberHandling == global::System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)
+                            {
+                                value = default;
+                                return false;
+                            }
+
+                            continue;
+                        }
+
+                        if (property.Value.ValueKind == global::System.Text.Json.JsonValueKind.Null && (!member.IsSetNullable ||
                             global::System.Linq.Enumerable.Any(global::System.Attribute.GetCustomAttributes(type.Type, typeof(global::Example.Api.Contracts.ContractsOpenApi.WithoutNullAttribute)),
-                                a => ((global::Example.Api.Contracts.ContractsOpenApi.WithoutNullAttribute)a).Property == member.Name))))
+                                a => ((global::Example.Api.Contracts.ContractsOpenApi.WithoutNullAttribute)a).Property == member.Name)))
                         {
                             value = default;
                             return false;
