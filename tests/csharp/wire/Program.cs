@@ -29,6 +29,68 @@ Check(typeof(PreviewInput2).GetProperty("PreviewInput") is not null && typeof(Pr
     "the request allocation reserves both the contract model and its own member");
 Check(typeof(FilterInput).GetProperty("FilterRequest") is not null, "default request name cannot be a member of its own DTO");
 Check(typeof(StableExchangeRequest).GetProperty("Body")!.PropertyType == typeof(StableGrove), "shape-equivalent request reuses the response model and union");
+// The same optional nullable TypeSpec field has three states in C# and Rust.
+var patchAbsent = JsonSerializer.Deserialize<ProfilePatchUpdate>("""{}""", strict)!;
+Check(!patchAbsent.Name.HasValue && !patchAbsent.Count.HasValue, "an omitted field has no value");
+var patchNull = JsonSerializer.Deserialize<ProfilePatchUpdate>("""{"name":null,"count":null}""", strict)!;
+Check(patchNull.Name is { HasValue: true, Value: null } && patchNull.Count is { HasValue: true, Value: null },
+    "a nullable reference and value type both track explicit null");
+var patchSome = JsonSerializer.Deserialize<ProfilePatchUpdate>("""{"name":"new","count":2}""", strict)!;
+Check(patchSome.Name.Value == "new" && patchSome.Count.Value == 2, "a supplied value is retained");
+foreach (var (body, expected) in new[] { (patchAbsent, """{}"""), (patchNull, """{"name":null,"count":null}"""), (patchSome, """{"name":"new","count":2}""") })
+{
+    Check(System.Text.Json.Nodes.JsonNode.DeepEquals(JsonSerializer.SerializeToNode(body, strict), System.Text.Json.Nodes.JsonNode.Parse(expected)), "all three states round-trip");
+    Check(System.ComponentModel.DataAnnotations.Validator.TryValidateObject(body, new System.ComponentModel.DataAnnotations.ValidationContext(body), null, true), "constraints accept missing, null, and a valid value");
+}
+foreach (var bad in new[] { new ProfilePatchUpdate { Name = new("n") }, new ProfilePatchUpdate { Name = new("42") } })
+    Check(!System.ComponentModel.DataAnnotations.Validator.TryValidateObject(bad, new System.ComponentModel.DataAnnotations.ValidationContext(bad), null, true), "validation sees the underlying text");
+Check(JsonSerializer.Deserialize<ExtendedProfileUpdate>("""{"name":null,"details":"x"}""", strict) is { Name: { HasValue: true, Value: null }, Details: "x" },
+    "inherited optional nullable properties keep presence");
+Check(JsonSerializer.Deserialize<ProfileWithLabelUpdate>("""{"name":null,"label":"x","viaRef":null}""", strict) is
+    { Name: { HasValue: true, Value: null }, Label: "x", ViaRef: { HasValue: true, Value: null } },
+    "allOf preserves optional nullable properties, including a nullable schema reference");
+Check(JsonSerializer.Deserialize<ProfilePartUpdate>("""{"clearableBranch":null}""", strict) is { ClearableBranch: { HasValue: true, Value: null } },
+    "a nullable union property accepts explicit null");
+Check(JsonSerializer.Deserialize<ProfilePartUpdate>("""{"clearableBranch":{"length":1},"clearableBranches":[{"length":2}]}""", strict)
+    is { ClearableBranch: { Value: BranchUpdate.Twig }, ClearableBranches: { Value: [BranchUpdate.Twig] } },
+    "nullable unions and collections decode their underlying values");
+Reject<JsonException>(() => JsonSerializer.Deserialize<ProfilePartUpdate>("""{"clearableBranches":[null]}""", strict));
+Reject<JsonException>(() => JsonSerializer.Deserialize<ProfilePartUpdate>("""{"strict":[null]}""", strict));
+Check(JsonSerializer.Deserialize<ProfilePartUpdate>("""{"loose":[null],"counts":[2]}""", strict) is { Loose.Value: [null], Counts.Value: [2] },
+    "ordinary nullable collection entries remain distinct from strictly non-null entries");
+Check(JsonSerializer.Deserialize<ProfileChoiceUpdate>("""{"name":null}""", web) is ProfileChoiceUpdate.Patch { Value.Name: { HasValue: true, Value: null } },
+    "an untagged case accepts null for an optional nullable property");
+Reject<JsonException>(() => JsonSerializer.Deserialize<ProfileChoiceUpdate>("""{"count":"2"}""", web));
+var referenceOptions = new JsonSerializerOptions(strict)
+{
+    ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles,
+    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+};
+Synthetic.Utils.Optional<object>.ConfigureReferenceTracking(referenceOptions);
+var children = new List<ProfilePartUpdate?>();
+var self = new ProfilePartUpdate { Children = new(children), Next = new(null) };
+children.Add(self);
+Check(JsonSerializer.Serialize(self, referenceOptions) == """{"next":null,"children":[null]}""", "reference tracking sees cycles across Optional without losing explicit null");
+Check(JsonSerializer.Deserialize<ProfilePartUpdate>("""{"next":null}""", referenceOptions) is { Next: { HasValue: true, Value: null }, Children.HasValue: false },
+    "reference-tracking metadata also distinguishes omission from null on read");
+var preserveOptions = new JsonSerializerOptions(referenceOptions) { ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.Preserve };
+var preserved = JsonSerializer.Deserialize<ProfilePartUpdate>(JsonSerializer.Serialize(self, preserveOptions), preserveOptions)!;
+Check(ReferenceEquals(preserved, preserved.Children.Value!.Single()), "reference tracking preserves identity across Optional");
+var requiredResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+requiredResolver.Modifiers.Add(info =>
+{
+    if (info.Type == typeof(ProfilePartUpdate)) info.Properties.Single(p => p.Name == "next").IsRequired = true;
+});
+var requiredOptions = new JsonSerializerOptions(strict) { TypeInfoResolver = requiredResolver };
+Synthetic.Utils.Optional<object>.ConfigureReferenceTracking(requiredOptions);
+Reject<JsonException>(() => JsonSerializer.Deserialize<ProfilePartUpdate>("""{}""", requiredOptions));
+Check(JsonSerializer.Deserialize<ProfilePartUpdate>("""{"next":null}""", requiredOptions) is { Next: { HasValue: true, Value: null } },
+    "reference tracking respects required properties set by the application's resolver");
+var customOptionalOptions = new JsonSerializerOptions(strict);
+customOptionalOptions.Converters.Add(new CustomOptionalProfileConverter());
+Synthetic.Utils.Optional<object>.ConfigureReferenceTracking(customOptionalOptions);
+Check(JsonSerializer.Serialize(new ProfilePartUpdate { Next = new(null) }, customOptionalOptions) == """{"next":"profile-id"}""",
+    "reference tracking does not override a registered optional converter");
 Check(JsonSerializer.Deserialize<SlotChoice>("""{"slot":"123"}""", web) is SlotChoice.Text { Value.Slot: "123" } &&
     JsonSerializer.Deserialize<SlotChoice>("""{"slot":123}""", web) is SlotChoice.Number { Value.Slot: 123 }, "a quoted number selects the text case only");
 Check(JsonSerializer.Deserialize<NumericSlot>("""{"slot":"123"}""", web)?.Slot == 123, "standalone numeric model keeps Web coercion");
@@ -110,6 +172,14 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.WebHost.UseUrls("http://127.0.0.1:0");
 builder.Services.AddFastEndpoints();
 builder.Services.AddOpenApi(Synthetic.ContractsOpenApi.Configure);
+builder.Services.AddOpenApi("v30", ConfigureV30);
+static void ConfigureV30(Microsoft.AspNetCore.OpenApi.OpenApiOptions options)
+{
+    options.OpenApiVersion = Microsoft.OpenApi.OpenApiSpecVersion.OpenApi3_0;
+    options.CreateSchemaReferenceId = info => Microsoft.AspNetCore.OpenApi.OpenApiOptions.CreateDefaultSchemaReferenceId(info) is { } id
+        ? "TypeSpec.OptionalValue.Custom." + id : null;
+    Synthetic.ContractsOpenApi.Configure(options);
+}
 // An application that describes its endpoints through FastEndpoints.OpenApi gets a second document, made as that library makes it: it refuses a request type it cannot describe.
 builder.Services.AddFastEndpoints().OpenApiDocument(options =>
 {
@@ -123,6 +193,12 @@ app.MapOpenApi();
 app.UseFastEndpoints();
 await app.StartAsync();
 using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+foreach (var (payload, state) in new[] { ("""{}""", "absent"), ("""{"name":null}""", "null"), ("""{"name":"new"}""", "new") })
+{
+    using var patchedProfile = await client.PatchAsync("/profile", new StringContent(payload, Encoding.UTF8, "application/json"));
+    Check(patchedProfile.StatusCode == HttpStatusCode.NoContent && patchedProfile.Headers.GetValues("X-Name-State").Single() == state,
+        "the PATCH handler received the correct presence state");
+}
 
 async Task<HttpResponseMessage> Media(string form, params string[] mode)
 {
@@ -612,7 +688,12 @@ Check(threshold.GetProperty("raw_limit").GetInt64() == 9007199254740993 && thres
     "nested default values keep encoded names and exact numbers");
 Check(Default("preferred").GetProperty("raw_limit").GetInt64() == 9007199254740993 && !Resolve(page.GetProperty("unconfigured")).TryGetProperty("default", out _),
     "a default belongs to its property, not the shared schema");
-Check(JsonSerializer.Deserialize<Page>("""{"next":null}""", web) is { Flag: null, Amount: null, Stage: null, Labels: null }, "schema defaults do not initialize DTOs");
+Check(JsonSerializer.Deserialize<Page>("""{"next":null}""", web) is { Flag: null, Amount: null, Stage: { HasValue: false }, Labels: null }, "schema defaults do not initialize DTOs");
+Check(JsonSerializer.Deserialize<Page>("""{"next":null,"nullableLiteral":3,"stage":"done"}""", web) is { NullableLiteral: { HasValue: true, Value: 3 }, Stage: { HasValue: true, Value: Phase.Done } },
+    "optional nullable literal numbers and enums keep their converters");
+Check(JsonSerializer.Deserialize<Page>("""{"next":null,"nullableLiteral":null,"stage":null}""", web) is { NullableLiteral: { HasValue: true, Value: null }, Stage: { HasValue: true, Value: null } },
+    "explicit null is tracked by literal and enum properties");
+Reject<JsonException>(() => JsonSerializer.Deserialize<Page>("""{"next":null,"nullableLiteral":"3"}""", web));
 using var paged = await client.GetAsync("/pager");
 Check(paged.IsSuccessStatusCode, "schema defaults do not initialize omitted query values");
 
@@ -704,7 +785,88 @@ void CheckPropertyFlags(JsonElement document)
 }
 Check(!typeof(MetadataInput).GetProperty(nameof(MetadataInput.Ordinary))!.IsDefined(typeof(Synthetic.ContractsOpenApi.UniqueItemsAttribute), false),
     "non-array properties do not get a UniqueItems attribute");
+void CheckProfileSchema(JsonElement document)
+{
+    var components = document.GetProperty("components").GetProperty("schemas");
+    var schema = document.GetProperty("paths").GetProperty("/profile").GetProperty("patch")
+        .GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema");
+    var body = ResolveIn(schema, components);
+    var properties = body.GetProperty("properties");
+    Check(properties.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "count", "name", "note", "part" }) && !body.TryGetProperty("required", out _),
+        "presence does not add fields or make a property required");
+    foreach (var (name, type) in new[] { ("name", "string"), ("count", "integer") })
+    {
+        var types = ResolveIn(properties.GetProperty(name), components).GetProperty("type").EnumerateArray().Select(t => t.GetString()).ToArray();
+        Check(types.Contains(type) && types.Contains("null"), name + " is the wire type or null");
+    }
+    var nameProperty = ResolveIn(properties.GetProperty("name"), components);
+    Check(nameProperty.GetProperty("description").GetString() == "The replacement name." && nameProperty.GetProperty("minLength").GetInt32() == 2 &&
+        nameProperty.GetProperty("maxLength").GetInt32() == 5 && nameProperty.GetProperty("pattern").GetString() == "^[a-z]+$" && nameProperty.GetProperty("writeOnly").GetBoolean(),
+        "optional text keeps its constraints, use-site metadata, and description");
+    var part = ResolveIn(properties.GetProperty("part"), components).GetProperty("properties");
+    var list = ResolveIn(part.GetProperty("clearableBranches"), components);
+    Check(list.GetProperty("minItems").GetInt32() == 1 && list.GetProperty("maxItems").GetInt32() == 2 && !list.TryGetProperty("minLength", out _),
+        "optional arrays keep item count bounds");
+    CheckOptionalDetails(part, components);
+    var strictItems = ResolveIn(part.GetProperty("strict"), components).GetProperty("items");
+    var looseItems = ResolveIn(part.GetProperty("loose"), components).GetProperty("items");
+    Check(strictItems.GetProperty("type").GetString() == "string" && looseItems.GetProperty("type").EnumerateArray().Any(t => t.GetString() == "null"),
+        "nullable string items have a distinct schema from non-nullable string items");
+    var recursive = ResolveIn(part.GetProperty("next"), components).GetProperty("anyOf");
+    Check(ResolveIn(recursive[0], components).GetProperty("properties").TryGetProperty("next", out _), "the optional wrapper does not truncate recursive schemas");
+    var unicode = ResolveIn(part.GetProperty("cafe"), components).GetProperty("anyOf")[0];
+    Check(ResolveIn(unicode, components).GetProperty("properties").TryGetProperty("label", out _) &&
+        System.Text.RegularExpressions.Regex.IsMatch(unicode.GetProperty("$ref").GetString()!.Split('/')[^1], "^[a-zA-Z0-9._-]+$"),
+        "optional schema references for Unicode types use valid component keys");
+}
+static void CheckOptionalDetails(JsonElement part, JsonElement components, bool openApi30 = false)
+{
+    JsonElement ValueOf(string name) => ResolveIn(ResolveIn(part.GetProperty(name), components).GetProperty("anyOf")[0], components);
+    bool DeclaresNull(JsonElement schema)
+    {
+        if (!schema.TryGetProperty("type", out var type)) return false;
+        if (!openApi30) return type.GetRawText().Contains("\"null\"", StringComparison.Ordinal);
+        return type.ValueKind == JsonValueKind.String && type.GetString() is "string" or "number" or "integer" or "boolean" or "object" or "array" &&
+            schema.TryGetProperty("nullable", out var nullable) && nullable.GetBoolean();
+    }
+    bool OnlyNull(JsonElement schema) => DeclaresNull(schema) &&
+        (schema.GetProperty("type").GetRawText() == "\"null\"" || schema.TryGetProperty("enum", out var values) &&
+            values.GetArrayLength() == 1 && values[0].ValueKind == JsonValueKind.Null);
+    bool HasAlternative(JsonElement site, Func<JsonElement, bool> predicate)
+    {
+        var value = ResolveIn(site, components);
+        return predicate(value) || new[] { "anyOf", "oneOf" }.Any(key => value.TryGetProperty(key, out var choices) &&
+            choices.EnumerateArray().Any(choice => HasAlternative(choice, predicate)));
+    }
+    bool AllowsNull(JsonElement site) => DeclaresNull(ResolveIn(site, components)) || HasAlternative(site, OnlyNull);
+    foreach (var details in new[] { ValueOf("details"), ResolveIn(ValueOf("history").GetProperty("items"), components) })
+    {
+        var fields = details.GetProperty("properties");
+        foreach (var name in new[] { "text", "count", "child", "list", "branch", "phase" })
+        {
+            var field = fields.GetProperty(name);
+            Check(details.GetProperty("required").EnumerateArray().Any(r => r.GetString() == name) && AllowsNull(field),
+                $"required {name} inside an Optional value remains nullable: {field}");
+        }
+        if (openApi30) CheckWebNumber30(ResolveIn(fields.GetProperty("count"), components));
+        Check(HasAlternative(fields.GetProperty("child"), s => s.TryGetProperty("properties", out var p) && p.TryGetProperty("label", out _)),
+            "restoring null keeps the object alternative");
+        foreach (var member in new[] { "length", "sprig_id" })
+            Check(HasAlternative(fields.GetProperty("branch"), s => s.TryGetProperty("properties", out var p) && p.TryGetProperty(member, out _)),
+                "restoring null keeps the union alternative with " + member);
+        Check(!AllowsNull(fields.GetProperty("strictChild")), "adding null at one use does not make the shared child schema nullable");
+    }
+}
+static void CheckWebNumber30(JsonElement number)
+{
+    var choices = number.GetProperty("anyOf").EnumerateArray().ToArray();
+    Check(choices.Length == 3 && choices.Any(s => s.GetProperty("type").GetString() == "integer") &&
+        choices.Any(s => s.GetProperty("type").GetString() == "string" && s.TryGetProperty("pattern", out _)) &&
+        choices.Any(s => s.GetProperty("type").GetString() == "string" && s.TryGetProperty("nullable", out var nullable) && nullable.GetBoolean() &&
+            s.GetProperty("enum")[0].ValueKind == JsonValueKind.Null), "OpenAPI 3.0 keeps typed numeric, quoted numeric and null alternatives");
+}
 CheckPropertyFlags(doc.RootElement);
+CheckProfileSchema(doc.RootElement);
 using (var feResponse = await client.GetAsync("/openapi/fe.json"))
 {
     var feText = await feResponse.Content.ReadAsStringAsync();
@@ -712,9 +874,46 @@ using (var feResponse = await client.GetAsync("/openapi/fe.json"))
     Check(!feText.Contains("secret-default-fixture-", StringComparison.Ordinal), "no secret fixture value reaches FastEndpoints.OpenApi");
     using var feDocument = JsonDocument.Parse(feText);
     CheckPropertyFlags(feDocument.RootElement);
+    CheckProfileSchema(feDocument.RootElement);
+}
+using (var v30 = JsonDocument.Parse(await client.GetStringAsync("/openapi/v30.json")))
+{
+    var document = v30.RootElement;
+    var components = document.GetProperty("components").GetProperty("schemas");
+    Check(components.EnumerateObject().Any(c => c.Name.StartsWith("TypeSpec.OptionalValue.Custom.", StringComparison.Ordinal)),
+        "custom component IDs are honored without disabling completion");
+    var patch = document.GetProperty("paths").GetProperty("/profile").GetProperty("patch");
+    var body = ResolveIn(patch.GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema"), components);
+    var properties = body.GetProperty("properties");
+    CheckWebNumber30(ResolveIn(properties.GetProperty("count"), components));
+    var part = ResolveIn(properties.GetProperty("part"), components).GetProperty("properties");
+    CheckOptionalDetails(part, components, openApi30: true);
+    var branch = ResolveIn(part.GetProperty("clearableBranch"), components);
+    var nullCase = branch.GetProperty("anyOf").EnumerateArray().Single(s => s.TryGetProperty("nullable", out var n) && n.GetBoolean());
+    Check(nullCase.GetProperty("type").GetString() == "string" && nullCase.GetProperty("enum")[0].ValueKind == JsonValueKind.Null,
+        "an optional complex property has a null-only branch in OpenAPI 3.0");
 }
 
 Console.WriteLine("wire and OpenAPI regressions passed");
+
+public sealed class CustomOptionalProfileConverter : System.Text.Json.Serialization.JsonConverter<Synthetic.Utils.Optional<ProfilePartUpdate?>>
+{
+    public override Synthetic.Utils.Optional<ProfilePartUpdate?> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => reader.GetString() == "profile-id" ? new(null) : throw new JsonException();
+
+    public override void Write(Utf8JsonWriter writer, Synthetic.Utils.Optional<ProfilePartUpdate?> value, JsonSerializerOptions options)
+        => writer.WriteStringValue("profile-id");
+}
+
+public sealed class PatchProfileEndpoint : PatchProfileEndpointBase
+{
+    protected override void ConfigureAccess() => AllowAnonymous();
+    protected override Task<PatchProfileResult> AnswerAsync(PatchProfileRequest request, CancellationToken ct)
+    {
+        var state = request.Body!.Name.TryGetValue(out var name) ? name ?? "null" : "absent";
+        return Task.FromResult<PatchProfileResult>(new PatchProfileResult.NoContent(state));
+    }
+}
 
 public sealed class NeedsEndpoint : NeedsEndpointBase
 {

@@ -322,12 +322,28 @@ Implement each endpoint by extending its generated base class and overriding `Co
 builder.Services.AddOpenApi(MyApp.Contracts.ContractsOpenApi.Configure);
 ```
 
+If you customize `CreateSchemaReferenceId`, set it before calling `ContractsOpenApi.Configure` so the generated code can keep `Optional<T>` out of the OpenAPI components. The generated namespace `<cs-namespace-prefix>.Utils` (or `Contracts.Utils` without a prefix) is reserved: a contract type cannot use that fully qualified name.
+
+When serializing a DTO directly with `System.Text.Json`, use a separate options instance for reference tracking across `Optional<T>` properties:
+
+```csharp
+var serializerOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+{
+    ReferenceHandler = ReferenceHandler.IgnoreCycles,
+};
+MyApp.Contracts.Utils.Optional<object>.ConfigureReferenceTracking(serializerOptions);
+var json = JsonSerializer.Serialize(dto, serializerOptions);
+```
+
+Do not install this modifier on ASP.NET Core's shared HTTP JSON options: generated responses and the built-in OpenAPI generator both use them. The modifier preserves tracking through ordinary object and collection properties, not through converters that start their own serializer call (including generated union converters).
+
 Contracts can be compiled together (an entry file that imports them all) or one at a time into one directory: a type that is written twice is written the same, and the registry is the same file each time. One file for each type, `<namespace>/<Name>.cs`; a type that several contracts share (a namespace outside the `@service` one) keeps its own namespace and is written, the same, by each contract that uses it.
 
 | Contract | C# |
 |---|---|
 | a model | `public sealed partial class`: `required` `init` members with `[JsonPropertyName]`; a model closed with `@extension("additionalProperties", false)` (or `...Record<never>`) is `[JsonUnmappedMemberHandling(Disallow)]`; `@minLength`, `@maxLength`, `@pattern`, `@minValue`, `@maxValue`, `@minItems`, `@maxItems` are the attributes of `System.ComponentModel.DataAnnotations` that ASP.NET Core writes into its document |
-| `T \| null`, `name?: T` | `T?`; a required one that may be null is written as `null`, an optional one with no value is left out; the schema transformer takes the null a document would write away from an optional one the contract does not let be null |
+| `name: T \| null`, `name?: T` | `T?`; a required nullable field is written as `null`, and an optional non-nullable field with no value is left out |
+| `name?: T \| null` | `Optional<T?>` from the generated `.Utils` namespace. `default` omits the field; `new(null)` sends JSON `null`; `new(value)` sends the value. Use `if (body.Name.TryGetValue(out var name))` to handle a supplied field, including `null`. No decorator is needed; OpenAPI describes the optional nullable wire field, not the C# wrapper. |
 | an enum, a union of string literals | an `enum` with `[JsonStringEnumMemberName]` and a converter that refuses a number and a value it does not list |
 | `T[]`, `Record<T>` | `IReadOnlyList<T>`, `IReadOnlyDictionary<string, T>` |
 | a union of models | a sum type: an abstract record with a nested record for each variant, and a converter. A `@discriminated` union is read by its tag (envelope `none`, or `{tag, value}`); another is read as the one variant a value fits (a member a closed model does not list, mismatched literals and quoted numbers in numeric fields do not match; an open model accepts and ignores an unknown member, and its OpenAPI case stays open; a value that fits none or more than one is refused; a plain `string`, number or `boolean` takes the literals, enums and date-like scalars beside it, so `"a" | "b" | string` is a `string`, and two plain numbers such as `int32 | int64` take the same values and are refused). This does not change numeric coercion for standalone models. OpenAPI shows the wire cases as `oneOf`, with references for recursive edges. A union property, array item, or dictionary value accepts JSON `null` only if that use explicitly allows it |
@@ -480,6 +496,8 @@ A bound has the Rust type of what it bounds (`LIMIT_MAXIMUM: u32`); a length is 
 | `4xx` / `5xx` response | documented, and a handler's `Err(Refused)`; never an `Answer` |
 | `SSEStream<Events>` (`@typespec/sse`) | `Events`, a stream of axum `Event`s; the `@events` union becomes an enum with `From<_> for Event` |
 | `@extension("x-*", v)` | `Route::extensions` and the document |
+
+For a Rust `PATCH`, declare an explicit `@body` model with fields such as `name?: string | null`. The generated client and axum handler use `Option<Option<String>>`: `None` omits the field, `Some(None)` sends JSON `null`, and `Some(Some(value))` sends the new value. The handler decides how to apply the update.
 
 Parameters are strings on purpose: parsing `"12"` into a number, and what to do when it is not one, is the handler's, and the contract
 cannot say how a refusal looks. (`Input` is where a typed layer goes.)

@@ -18,6 +18,6 @@ public sealed partial class SettlementCommandClose
     public required string Reason { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("until")]
-    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public global::System.DateTimeOffset? Until { get; init; }
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public global::Example.Api.Contracts.Utils.Optional<global::System.DateTimeOffset?> Until { get; init; }
 }

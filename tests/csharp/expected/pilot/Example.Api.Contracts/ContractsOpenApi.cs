@@ -9,9 +9,19 @@ public static class ContractsOpenApi
 {
     public static void Configure(global::Microsoft.AspNetCore.OpenApi.OpenApiOptions options)
     {
+        // Optional<T> is a property use, not a wire type. Never share its schema between properties.
+        var referenceId = options.CreateSchemaReferenceId;
+        options.CreateSchemaReferenceId = info => IsOptional(info.Type) ? null : referenceId(info);
         options.AddSchemaTransformer(Transform);
-        options.AddDocumentTransformer(FillUnionsAsync);
+        options.AddDocumentTransformer(CompleteSchemasAsync);
+        options.AddDocumentTransformer((document, _, _) =>
+        {
+            if (options.OpenApiVersion == global::Microsoft.OpenApi.OpenApiSpecVersion.OpenApi3_0) new global::Microsoft.OpenApi.OpenApiWalker(new OpenApi30Numbers()).Walk(document);
+            return global::System.Threading.Tasks.Task.CompletedTask;
+        });
     }
+
+    internal static bool IsOptional(global::System.Type type) => global::Example.Api.Contracts.Utils.Optional<object>.IsOptional(type);
 
     /// <summary>On a generated type: a property the contract may leave out and does not let be null, which the schema of the type does not say may be null.</summary>
     [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true)]
@@ -35,6 +45,12 @@ public static class ContractsOpenApi
         }
 
         public string Value { get; }
+    }
+
+    // ASP.NET Core can lose nullability when rebuilding schemas for referenced DTOs.
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class RequiredNullableAttribute : global::System.Attribute
+    {
     }
 
     /// <summary>On a list property whose items are text with a format (<c>uuid</c>): the schema of the items says it.</summary>
@@ -155,8 +171,15 @@ public static class ContractsOpenApi
         public string Shape { get; }
     }
 
-    internal static T CheckedUnionItems<T>(T value, global::System.Func<T, bool> invalid)
-        => value is not null && invalid(value) ? throw new global::System.Text.Json.JsonException("A non-nullable union collection entry was null.") : value;
+    [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+    public sealed class OptionalItemsAttribute : global::System.Attribute
+    {
+        public OptionalItemsAttribute(string shape) { Shape = shape; }
+        public string Shape { get; }
+    }
+
+    internal static T CheckedCollectionItems<T>(T value, global::System.Func<T, bool> invalid)
+        => value is not null && invalid(value) ? throw new global::System.Text.Json.JsonException("A non-nullable collection entry was null.") : value;
 
     [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
     public sealed class LiteralAttribute : global::System.Attribute
@@ -182,7 +205,19 @@ public static class ContractsOpenApi
         }
 
         public override global::System.Text.Json.Serialization.JsonConverter CreateConverter(global::System.Type type)
-            => type == typeof(double?) ? new NullableLiteralNumber(_json) : new LiteralNumber(_json);
+            => type == typeof(global::Example.Api.Contracts.Utils.Optional<double?>) ? new OptionalLiteralNumber(_json) :
+                type == typeof(double?) ? new NullableLiteralNumber(_json) : new LiteralNumber(_json);
+    }
+
+    private sealed class OptionalLiteralNumber : global::System.Text.Json.Serialization.JsonConverter<global::Example.Api.Contracts.Utils.Optional<double?>>
+    {
+        private readonly NullableLiteralNumber _literal;
+        public OptionalLiteralNumber(string json) => _literal = new NullableLiteralNumber(json);
+        public override bool HandleNull => true;
+        public override global::Example.Api.Contracts.Utils.Optional<double?> Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)
+            => new(_literal.Read(ref reader, typeof(double?), options));
+        public override void Write(global::System.Text.Json.Utf8JsonWriter writer, global::Example.Api.Contracts.Utils.Optional<double?> value, global::System.Text.Json.JsonSerializerOptions options)
+            => _literal.Write(writer, value.Value, options);
     }
 
     private sealed class LiteralNumber : global::System.Text.Json.Serialization.JsonConverter<double>
@@ -241,6 +276,20 @@ public static class ContractsOpenApi
     private const string UnionMetadata = "typespec-generated-union";
     private const string UnionItemsMetadata = "typespec-union-items";
     private const string PropertyMetadata = "typespec-property-schema";
+    private const string OptionalMetadata = "typespec-optional-value";
+
+    private sealed record OptionalSite(global::System.Type Type, string? Items, string? Format, bool FormatOverride);
+
+    private static string WireTypeName(global::System.Type type)
+        => type.IsGenericType ? type.GetGenericTypeDefinition().FullName + "[" + string.Join(",", global::System.Linq.Enumerable.Select(type.GetGenericArguments(), WireTypeName)) + "]" : type.FullName ?? type.Name;
+
+    private static bool CanInlineOptionalValue(global::Microsoft.OpenApi.IOpenApiSchema schema)
+    {
+        if (schema is not global::Microsoft.OpenApi.OpenApiSchema { Type: not null, Properties: null, AllOf: null, AnyOf: null, OneOf: null } node) return false;
+        if (node.Items is { } items) return CanInlineOptionalValue(items);
+        if (node.AdditionalProperties is { } values) return CanInlineOptionalValue(values);
+        return (node.Type & (global::Microsoft.OpenApi.JsonSchemaType.Array | global::Microsoft.OpenApi.JsonSchemaType.Object)) == 0;
+    }
 
     private static global::System.Threading.Tasks.Task Transform(global::Microsoft.OpenApi.OpenApiSchema schema, global::Microsoft.AspNetCore.OpenApi.OpenApiSchemaTransformerContext context, global::System.Threading.CancellationToken ct)
     {
@@ -259,6 +308,7 @@ public static class ContractsOpenApi
             var provider = property.AttributeProvider;
             if (provider?.IsDefined(typeof(DefaultJsonAttribute), inherit: false) != true &&
                 provider?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true &&
+                provider?.IsDefined(typeof(RequiredNullableAttribute), inherit: false) != true &&
                 provider?.IsDefined(typeof(ReadOnlyAttribute), inherit: false) != true &&
                 provider?.IsDefined(typeof(WriteOnlyAttribute), inherit: false) != true) continue;
             schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();
@@ -274,6 +324,24 @@ public static class ContractsOpenApi
         }
 
         var attributes = context.JsonPropertyInfo?.AttributeProvider;
+        if (IsOptional(info.Type) && attributes?.IsDefined(typeof(LiteralAttribute), inherit: false) != true &&
+            attributes?.IsDefined(typeof(NullableEnumAttribute), inherit: false) != true)
+        {
+            var valueType = info.Type.GetGenericArguments()[0];
+            var items = attributes?.GetCustomAttributes(typeof(OptionalItemsAttribute), inherit: false) is [OptionalItemsAttribute shape] ? shape.Shape : null;
+            var itemFormatValue = attributes?.GetCustomAttributes(typeof(ItemFormatAttribute), inherit: false) is [ItemFormatAttribute item] ? item.Value : null;
+            schema.Metadata ??= new global::System.Collections.Generic.Dictionary<string, object>();
+            var formatOverride = attributes?.IsDefined(typeof(FormatAttribute), inherit: false) == true;
+            schema.Metadata[OptionalMetadata] = new OptionalSite(global::System.Nullable.GetUnderlyingType(valueType) ?? valueType, items, itemFormatValue, formatOverride);
+            if (valueType.IsGenericType && valueType.GetGenericTypeDefinition() == typeof(global::System.Collections.Generic.IReadOnlyList<>))
+            {
+                // The JSON converter hides the collection type from the framework's annotation mapper.
+                if (attributes?.GetCustomAttributes(typeof(global::System.ComponentModel.DataAnnotations.MinLengthAttribute), inherit: false) is [global::System.ComponentModel.DataAnnotations.MinLengthAttribute min]) schema.MinItems = min.Length;
+                if (attributes?.GetCustomAttributes(typeof(global::System.ComponentModel.DataAnnotations.MaxLengthAttribute), inherit: false) is [global::System.ComponentModel.DataAnnotations.MaxLengthAttribute max]) schema.MaxItems = max.Length;
+                schema.MinLength = schema.MaxLength = null;
+            }
+        }
+
         if (attributes?.GetCustomAttributes(typeof(LiteralAttribute), inherit: false) is [LiteralAttribute literal])
         {
             var wire = LiteralSchema(literal.Value, literal.Nullable);
@@ -320,7 +388,8 @@ public static class ContractsOpenApi
             var nullableEnum = provider?.GetCustomAttributes(typeof(NullableEnumAttribute), inherit: false) is [NullableEnumAttribute choices] ? choices : null;
             var readOnly = provider?.IsDefined(typeof(ReadOnlyAttribute), inherit: false) == true;
             var writeOnly = provider?.IsDefined(typeof(WriteOnlyAttribute), inherit: false) == true;
-            if (statedDefault is null && nullableEnum is null && !readOnly && !writeOnly) continue;
+            var restoreNull = provider?.IsDefined(typeof(RequiredNullableAttribute), inherit: false) == true && !ExplicitlyNullable(current);
+            if (statedDefault is null && nullableEnum is null && !readOnly && !writeOnly && !restoreNull) continue;
             var use = current is global::Microsoft.OpenApi.OpenApiSchema concrete ? (global::Microsoft.OpenApi.OpenApiSchema)concrete.CreateShallowCopy() : new global::Microsoft.OpenApi.OpenApiSchema { AllOf = [current] };
             if (current is global::Microsoft.OpenApi.OpenApiSchemaReference reference && reference.Reference.Description is { } description)
             {
@@ -335,11 +404,28 @@ public static class ContractsOpenApi
                 use.AllOf = use.OneOf = use.AnyOf = null;
                 use.Enum = [..global::System.Linq.Enumerable.Select(global::System.Text.Json.Nodes.JsonNode.Parse(nullableEnum.Json)!.AsArray(), item => item!)];
             }
+            else if (restoreNull)
+            {
+                if (use is { Type: { } type, AllOf: null, AnyOf: null, OneOf: null, Enum: null }) use.Type = type | global::Microsoft.OpenApi.JsonSchemaType.Null;
+                else
+                {
+                    var useDescription = use.Description;
+                    use.Description = null;
+                    use = new global::Microsoft.OpenApi.OpenApiSchema { AnyOf = [use, NullOnly()], Description = useDescription };
+                }
+            }
             if (statedDefault is not null) use.Default = global::System.Text.Json.Nodes.JsonNode.Parse(statedDefault.Json);
             if (readOnly) use.ReadOnly = true;
             if (writeOnly) use.WriteOnly = true;
             properties[property.Name] = use;
         }
+    }
+
+    private static bool ExplicitlyNullable(global::Microsoft.OpenApi.IOpenApiSchema schema)
+    {
+        if (schema is not global::Microsoft.OpenApi.OpenApiSchema concrete) return false;
+        bool IncludesNull(global::Microsoft.OpenApi.IOpenApiSchema item) => item is global::Microsoft.OpenApi.OpenApiSchema { Type: { } type } && (type & global::Microsoft.OpenApi.JsonSchemaType.Null) != 0;
+        return IncludesNull(concrete) || (concrete.AnyOf ?? concrete.OneOf) is { } choices && global::System.Linq.Enumerable.Any(choices, IncludesNull);
     }
 
     private static bool MarkUnion(global::Microsoft.OpenApi.OpenApiSchema schema, global::System.Type type, global::System.Text.Json.JsonSerializerOptions options)
@@ -378,10 +464,11 @@ public static class ContractsOpenApi
         return false;
     }
 
-    private sealed class UnionSchemas : global::Microsoft.OpenApi.OpenApiVisitorBase
+    private sealed class GeneratedSchemas : global::Microsoft.OpenApi.OpenApiVisitorBase
     {
         public global::System.Collections.Generic.Dictionary<global::Microsoft.OpenApi.OpenApiSchema, global::System.Text.Json.Serialization.Metadata.JsonTypeInfo> Sites { get; } = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
         public global::System.Collections.Generic.Dictionary<global::Microsoft.OpenApi.OpenApiSchema, global::System.Text.Json.Serialization.Metadata.JsonTypeInfo> Collections { get; } = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
+        public global::System.Collections.Generic.Dictionary<global::Microsoft.OpenApi.OpenApiSchema, OptionalSite> OptionalSites { get; } = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
         private readonly global::System.Collections.Generic.HashSet<global::Microsoft.OpenApi.OpenApiSchema> _propertySites = new(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
 
         public override void Visit(global::Microsoft.OpenApi.IOpenApiSchema schema)
@@ -391,6 +478,7 @@ public static class ContractsOpenApi
                 Sites.TryAdd(concrete, (global::System.Text.Json.Serialization.Metadata.JsonTypeInfo)value);
             if (metadata.TryGetValue(UnionItemsMetadata, out var collections))
                 Collections.TryAdd(concrete, (global::System.Text.Json.Serialization.Metadata.JsonTypeInfo)collections);
+            if (metadata.TryGetValue(OptionalMetadata, out var optional)) OptionalSites.TryAdd(concrete, (OptionalSite)optional);
             if (metadata.TryGetValue("typespec-without-null", out var unnull))
             {
                 foreach (WithoutNullAttribute attribute in (global::System.Attribute[])unnull)
@@ -401,24 +489,25 @@ public static class ContractsOpenApi
         }
     }
 
-    private static async global::System.Threading.Tasks.Task FillUnionsAsync(global::Microsoft.OpenApi.OpenApiDocument document, global::Microsoft.AspNetCore.OpenApi.OpenApiDocumentTransformerContext context, global::System.Threading.CancellationToken ct)
-    {
-        // A document this transformer has filled has the schemas of its unions: asked again it leaves it as it is (it adds references, and would add them twice).
-        if (document.Components?.Schemas is { } filled && global::System.Linq.Enumerable.Any(filled.Keys, key => key.StartsWith("TypeSpec.Union.", global::System.StringComparison.Ordinal)))
-        {
-            return;
-        }
+    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::Microsoft.OpenApi.OpenApiDocument, object> CompletedSchemas = new();
 
-        // The framework resolves its schemas before this stage. Discover case schemas to a fixed point before linking any union references.
+    private static async global::System.Threading.Tasks.Task CompleteSchemasAsync(global::Microsoft.OpenApi.OpenApiDocument document, global::Microsoft.AspNetCore.OpenApi.OpenApiDocumentTransformerContext context, global::System.Threading.CancellationToken ct)
+    {
+        // Do not link the same generated reference twice if the document transformer runs again.
+        if (CompletedSchemas.TryGetValue(document, out _)) return;
+
+        // Discover union cases and optional values to a fixed point before linking any generated references.
         var keys = new global::System.Collections.Generic.Dictionary<global::System.Type, string>();
         var untagged = new global::System.Collections.Generic.HashSet<string>();
-        var found = new UnionSchemas();
+        var optionalValues = new global::System.Collections.Generic.Dictionary<OptionalSite, string>();
+        var found = new GeneratedSchemas();
         var walker = new global::Microsoft.OpenApi.OpenApiWalker(found);
         while (true)
         {
             walker.Walk(document);
             var frontier = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Where(found.Sites.Values, info => !keys.ContainsKey(info.Type)));
-            if (frontier.Length == 0) break;
+            var optionalFrontier = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Distinct(global::System.Linq.Enumerable.Where(found.OptionalSites.Values, info => !optionalValues.ContainsKey(info))));
+            if (frontier.Length == 0 && optionalFrontier.Length == 0) break;
 
             document.Components ??= new global::Microsoft.OpenApi.OpenApiComponents();
             document.Components.Schemas ??= new global::System.Collections.Generic.Dictionary<string, global::Microsoft.OpenApi.IOpenApiSchema>();
@@ -435,6 +524,17 @@ public static class ContractsOpenApi
                 if (!next.Type.IsDefined(typeof(UnionTagAttribute), inherit: false)) untagged.Add(key);
                 await FillCasesAsync(definition, context, next, ct);
             }
+
+            foreach (var optional in optionalFrontier)
+            {
+                var identity = WireTypeName(optional.Type) + "\n" + optional.Items + "\n" + optional.Format + "\n" + optional.FormatOverride;
+                var hash = global::System.Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(global::System.Text.Encoding.UTF8.GetBytes(identity)));
+                var stem = "TypeSpec.OptionalValue." + hash[..16];
+                var key = stem;
+                for (var i = 2; document.Components.Schemas.ContainsKey(key); i++) key = stem + "-" + i;
+                optionalValues.Add(optional, key);
+                document.Components.Schemas.Add(key, await context.GetOrCreateSchemaAsync(optional.Type, null, ct));
+            }
         }
 
         foreach (var (site, info) in found.Sites)
@@ -448,9 +548,40 @@ public static class ContractsOpenApi
             if (site.Properties is not { } properties) continue;
             foreach (var property in info.Properties)
             {
-                if (properties.TryGetValue(property.Name, out var schema) &&
+                if (!IsOptional(property.PropertyType) && properties.TryGetValue(property.Name, out var schema) &&
                     property.AttributeProvider?.GetCustomAttributes(typeof(UnionItemsAttribute), inherit: false) is [UnionItemsAttribute items])
                     properties[property.Name] = DescribeUnionItems(schema, items.Shape);
+            }
+        }
+
+        var inlineValues = new global::System.Collections.Generic.Dictionary<OptionalSite, global::Microsoft.OpenApi.OpenApiSchema>();
+        foreach (var (optional, key) in optionalValues)
+        {
+            var value = document.Components!.Schemas![key];
+            if (optional.Format is { } format) value = WithItemFormat(value, format);
+            if (optional.Items is { } items) value = DescribeUnionItems(value, items, exact: true);
+            if (CanInlineOptionalValue(value))
+            {
+                inlineValues.Add(optional, (global::Microsoft.OpenApi.OpenApiSchema)value);
+                document.Components.Schemas.Remove(key);
+            }
+            else document.Components.Schemas[key] = value;
+        }
+
+        foreach (var (site, optional) in found.OptionalSites)
+        {
+            if (inlineValues.TryGetValue(optional, out var value))
+            {
+                site.Type = value.Type | global::Microsoft.OpenApi.JsonSchemaType.Null;
+                site.Items = value.Items;
+                site.AdditionalProperties = value.AdditionalProperties;
+                site.Pattern ??= value.Pattern;
+                if (!optional.FormatOverride) site.Format ??= value.Format;
+            }
+            else
+            {
+                site.Type = null;
+                site.AnyOf = [new global::Microsoft.OpenApi.OpenApiSchemaReference(optionalValues[optional], document), NullOnly()];
             }
         }
 
@@ -459,6 +590,27 @@ public static class ContractsOpenApi
         {
             var definition = (global::Microsoft.OpenApi.OpenApiSchema)document.Components!.Schemas![key];
             definition.OneOf = numeric.CopyList(definition.OneOf);
+        }
+        CompletedSchemas.GetValue(document, _ => new object());
+    }
+
+    private sealed class OpenApi30Numbers : global::Microsoft.OpenApi.OpenApiVisitorBase
+    {
+        public override void Visit(global::Microsoft.OpenApi.IOpenApiSchema schema)
+        {
+            if (schema is not global::Microsoft.OpenApi.OpenApiSchema { Type: { } flags } node ||
+                (flags & global::Microsoft.OpenApi.JsonSchemaType.String) == 0) return;
+            var number = flags & (global::Microsoft.OpenApi.JsonSchemaType.Integer | global::Microsoft.OpenApi.JsonSchemaType.Number);
+            if (number == 0 || (flags & ~(number | global::Microsoft.OpenApi.JsonSchemaType.String | global::Microsoft.OpenApi.JsonSchemaType.Null)) != 0) return;
+            var choices = new global::System.Collections.Generic.List<global::Microsoft.OpenApi.IOpenApiSchema>();
+            if ((number & global::Microsoft.OpenApi.JsonSchemaType.Number) != 0) choices.Add(new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Number, Format = node.Format });
+            else choices.Add(new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Integer, Format = node.Format });
+            choices.Add(new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.String, Pattern = node.Pattern });
+            if ((flags & global::Microsoft.OpenApi.JsonSchemaType.Null) != 0) choices.Add(NullOnly());
+            node.Type = null;
+            node.Pattern = node.Format = null;
+            if (node.AnyOf is null) node.AnyOf = choices;
+            else (node.AllOf ??= []).Add(new global::Microsoft.OpenApi.OpenApiSchema { AnyOf = choices });
         }
     }
 
@@ -531,7 +683,10 @@ public static class ContractsOpenApi
         return copy;
     }
 
-    internal static global::Microsoft.OpenApi.IOpenApiSchema DescribeUnionItems(global::Microsoft.OpenApi.IOpenApiSchema schema, string shape)
+    // OpenAPI 3.0 requires a type for nullable; enum restricts this branch to null in both versions.
+    private static global::Microsoft.OpenApi.OpenApiSchema NullOnly() => new() { Type = global::Microsoft.OpenApi.JsonSchemaType.String | global::Microsoft.OpenApi.JsonSchemaType.Null, Enum = [null!] };
+
+    internal static global::Microsoft.OpenApi.IOpenApiSchema DescribeUnionItems(global::Microsoft.OpenApi.IOpenApiSchema schema, string shape, bool exact = false)
     {
         // CLR collection types erase nullable element annotations; copy the use rather than changing a shared schema.
         if (shape.Length == 0) return schema;
@@ -541,10 +696,17 @@ public static class ContractsOpenApi
         var array = edge is 'a' or 'A';
         var child = array ? concrete.Items : concrete.AdditionalProperties;
         if (child is null) return schema;
-        var projected = DescribeUnionItems(child, shape[1..]);
-        if (edge is 'A' or 'D')
+        var projected = DescribeUnionItems(child, shape[1..], exact);
+        var nullable = edge is 'A' or 'D';
+        if (exact && projected is global::Microsoft.OpenApi.OpenApiSchema { Type: { } type, Enum: null, AllOf: null, AnyOf: null, OneOf: null } item)
         {
-            projected = new global::Microsoft.OpenApi.OpenApiSchema { AnyOf = [projected, new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Null }] };
+            var adjusted = (global::Microsoft.OpenApi.OpenApiSchema)item.CreateShallowCopy();
+            adjusted.Type = nullable ? type | global::Microsoft.OpenApi.JsonSchemaType.Null : type & ~global::Microsoft.OpenApi.JsonSchemaType.Null;
+            projected = adjusted;
+        }
+        else if (nullable)
+        {
+            projected = new global::Microsoft.OpenApi.OpenApiSchema { AnyOf = [projected, exact ? NullOnly() : new global::Microsoft.OpenApi.OpenApiSchema { Type = global::Microsoft.OpenApi.JsonSchemaType.Null }] };
         }
         var copy = (global::Microsoft.OpenApi.OpenApiSchema)concrete.CreateShallowCopy();
         if (array) copy.Items = projected;

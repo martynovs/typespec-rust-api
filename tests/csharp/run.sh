@@ -35,7 +35,7 @@ fi
 
 work="$root/tests/csharp/generated/refuse"
 failed=0
-# refuse NAME EXPECTED < contract
+# refuse NAME EXPECTED [global] < contract
 refuse() {
   local name=$1 want=$2
   local dir="$work/$name"
@@ -44,9 +44,10 @@ refuse() {
 import "@typespec/http";
 import "@typespec/openapi";
 using Http;
-@service(#{ title: "Probe" })
-namespace Probe;
 HEAD
+    if [ "${3:-}" != global ]; then
+      printf '%s\n' '@service(#{ title: "Probe" })' 'namespace Probe;'
+    fi
     cat
   } >"$dir/main.tsp"
   local log="$dir/log"
@@ -62,6 +63,12 @@ HEAD
   fi
 }
 
+refuse utils-namespace-collision 'Probe.Utils is reserved for generated C# utilities' global <<'TSP'
+model Utils { name?: string | null; }
+@service namespace Demo {
+  @route("/x") @get op x(): Utils;
+}
+TSP
 refuse catchall-model "types the keys it does not list" <<'TSP'
 model Bag { name: string; ...Record<string>; }
 @route("/x") @get op x(): { @body body: Bag };
@@ -230,10 +237,13 @@ $local_case
 TSP
 done
 registry=""
+utils=""
 for n in A B; do
   bun x tsp compile "$alone/$n/main.tsp" --emit "$root" --option "@martynovs/typespec-rust-api.cs-output-dir=$alone/out" --option "@martynovs/typespec-rust-api.cs-namespace-prefix=Alone" >"$alone/$n/log" 2>&1 || { echo "FAIL separate-compiles: $n was not written" >&2; cat "$alone/$n/log" >&2; failed=1; continue; }
   if [ -n "$registry" ] && [ "$registry" != "$(cat "$alone/out/Alone/ContractsOpenApi.cs")" ]; then echo "FAIL separate-compiles: the registry differs after $n" >&2; failed=1; fi
   registry=$(cat "$alone/out/Alone/ContractsOpenApi.cs")
+  if [ -n "$utils" ] && [ "$utils" != "$(cat "$alone/out/Alone.Utils/Optional.g.cs")" ]; then echo "FAIL separate-compiles: the optional helper differs after $n" >&2; failed=1; fi
+  utils=$(cat "$alone/out/Alone.Utils/Optional.g.cs")
   if [ "$n" = A ]; then cp -R "$alone/out/Shared" "$alone/first-shared"; fi
 done
 # The second service also emits on its own into a fresh output; old files cannot hide a missing case.

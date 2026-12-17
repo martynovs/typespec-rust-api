@@ -31,10 +31,12 @@ public sealed partial class PublicCheckoutSnapshotHttpResponse
 
     [global::System.Text.Json.Serialization.JsonPropertyName("activeRateQuote")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required global::Example.Contracts.Common.PublicActiveRateQuoteHttpResponse? ActiveRateQuote { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("paymentInstruction")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required global::Example.Contracts.Common.PublicPaymentInstructionHttpResponse? PaymentInstruction { get; init; }
 
     /// <summary>
@@ -47,6 +49,7 @@ public sealed partial class PublicCheckoutSnapshotHttpResponse
 
     [global::System.Text.Json.Serialization.JsonPropertyName("paymentsNextCursor")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required string? PaymentsNextCursor { get; init; }
 
     /// <summary>
@@ -59,6 +62,7 @@ public sealed partial class PublicCheckoutSnapshotHttpResponse
 
     [global::System.Text.Json.Serialization.JsonPropertyName("observedPaymentsNextCursor")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required string? ObservedPaymentsNextCursor { get; init; }
 
     /// <summary>

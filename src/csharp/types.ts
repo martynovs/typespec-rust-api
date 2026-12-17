@@ -63,6 +63,15 @@ export function unionItems(ref: Ref): string | undefined {
   return (child.nullable ? kind.toUpperCase() : kind) + tail;
 }
 
+/** Track all collection edges of a presence wrapper, including erased nullable references. */
+function optionalItemShape(ref: Ref, forReader = false): string {
+  const child = ref.collection;
+  if (!child) return "";
+  const edge = child.kind === "array" ? "a" : "d";
+  // Value types already reject null when deserialized, and C# cannot compare a non-nullable value to null.
+  return (child.nullable || (forReader && child.item.value) ? edge.toUpperCase() : edge) + optionalItemShape(child.item, forReader);
+}
+
 /** An expression that detects a null forbidden along a collection path, without changing its CLR type. */
 export function invalidUnionItems(shape: string | undefined, value: string, depth = 0): string | undefined {
   if (!shape?.length) return undefined;
@@ -775,7 +784,7 @@ export class CSharpWriter {
       };
       const checkedItems = (c: SumCase, value: string) => {
         const invalid = invalidUnionItems(unionItems(c.ref), "items!");
-        return invalid ? `${reg}.CheckedUnionItems(${value}, items => ${invalid})` : value;
+        return invalid ? `${reg}.CheckedCollectionItems(${value}, items => ${invalid})` : value;
       };
       const doc = this.options.docs ? xmlDoc([docText]) : "";
       const J = "global::System.Text.Json";
@@ -860,7 +869,7 @@ export class CSharpWriter {
           `                        if (type.UnmappedMemberHandling == ${J}.Serialization.JsonUnmappedMemberHandling.Disallow)`, "                        {",
           "                            value = default;", "                            return false;", "                        }", "",
           "                        continue;", "                    }", "",
-          `                    if (property.Value.ValueKind == ${J}.JsonValueKind.Null && (!member.IsSetNullable ||`,
+          `                    if (property.Value.ValueKind == ${J}.JsonValueKind.Null && ((!member.IsSetNullable && !${reg}.IsOptional(member.PropertyType)) ||`,
           `                        global::System.Linq.Enumerable.Any(global::System.Attribute.GetCustomAttributes(type.Type, typeof(${reg}.WithoutNullAttribute)),`,
           `                            a => ((${reg}.WithoutNullAttribute)a).Property == member.Name)))`, "                    {",
           "                        value = default;", "                        return false;", "                    }", "                }", "            }", "",
@@ -941,7 +950,7 @@ export class CSharpWriter {
       case "array": {
         if (typeof js.items !== "object" || js.items === null) throw new Refusal(`${name}: a list states no items`);
         const item = this.under(this.visibility | Visibility.Item, () => this.fromSchema(js.items, `${name}Item`, scope));
-        return this.collection("array", item, schemaNullable(js.items));
+        return this.collection("array", item, schemaNullable(js.items, scope.ns));
       }
       default: throw new Refusal(`${name}: a schema of ${String(types[0])} written in place is not generated to C#`);
     }
@@ -997,13 +1006,11 @@ export class CSharpWriter {
     const suffix = this.visibilitySuffix(undefined, { allOf: parts }, scope.ns);
     const className = member(name) + suffix;
     const fq = this.declare(`schema-merged:${scope.id}/${name}${suffix ? `#${suffix}` : ""}`, scope.ns, className, (csNs) => {
-      const members = new Map<string, { name: string; wire?: string; optional: boolean; nullable: boolean; text: (member: string) => string }>();
+      const members = new Map<string, ClassMember>();
       parts.forEach((part, index) => {
         const model = models[index] as Model | undefined;
         if (model) {
-          for (const p of ownAndInherited(model).filter((x) => this.includes(x))) {
-            members.set(p.name, { name: p.name, wire: this.wireName(p), optional: this.optional(p), nullable: isNullable(p.type), text: (n) => this.property(p, n, className) });
-          }
+          for (const p of this.modelMembers(model, className)) members.set(p.name, p);
         } else if (part.type === "object" && typeof part.properties === "object") {
           for (const p of this.schemaMembers(part, className, scope)) members.set(p.name, p);
         } else throw new Refusal(`${name}: a part of the allOf is neither a type of the contract nor an object written in place`);
@@ -1024,11 +1031,11 @@ export class CSharpWriter {
     }
   }
 
-  private schemaMembers(js: Record<string, any>, owner: string, scope: SchemaScope): { name: string; optional: boolean; nullable: boolean; text: (member: string) => string }[] {
+  private schemaMembers(js: Record<string, any>, owner: string, scope: SchemaScope): ClassMember[] {
     const required = new Set<string>(js.required ?? []);
     return Object.entries(js.properties as Record<string, Record<string, any>>).map(([propertyName, schema]) => {
       const optional = !required.has(propertyName);
-      const nullable = schemaNullable(schema);
+      const nullable = schemaNullable(schema, scope.ns);
       return { name: propertyName, optional, nullable, text: (n: string) => this.schemaProperty(propertyName, schema, n, optional, nullable, owner, scope) };
     });
   }
@@ -1037,14 +1044,12 @@ export class CSharpWriter {
     const type = this.fromSchema(schema, `${owner}${member(propertyName)}`, scope);
     const doc = this.options.docs && typeof schema.description === "string" ? xmlDoc([schema.description], "    ") : "";
     const attrs = [`[${JS}.JsonPropertyName(${q(propertyName)})]`];
-    if (optional) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.WhenWritingNull)]`);
-    else if (nullable) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.Never)]`);
     const where = `${owner}.${propertyName}`;
     attrs.push(...this.constraintsOf({
       minLength: countLimit("minLength", schema.minLength, where), maxLength: countLimit("maxLength", schema.maxLength, where), pattern: schema.pattern, format: schema.format,
       minItems: countLimit("minItems", schema.minItems, where), maxItems: countLimit("maxItems", schema.maxItems, where),
       ...(type.kind === "number" ? numericRange({ min: schema.minimum, max: schema.maximum, minX: schema.exclusiveMinimum, maxX: schema.exclusiveMaximum }, type, where) : {}),
-    }, type, true));
+    }, type, true, optional && nullable));
     const format = (typeof schema.format === "string" ? schema.format : type.json?.format);
     if (type.kind === "string" && type.code === "string" && format !== undefined) {
       this.registryUsed = true;
@@ -1126,21 +1131,26 @@ export class CSharpWriter {
     return false;
   }
 
+  private modelMembers(t: Model, owner: string): ClassMember[] {
+    return ownAndInherited(t).filter((p) => this.includes(p)).map((p) => ({
+      name: p.name, wire: this.wireName(p), optional: this.optional(p), nullable: isNullable(p.type), text: (n) => this.property(p, n, owner),
+    }));
+  }
+
   private classOf(t: Model, name: string, csNs: string, closedEmpty: boolean): string {
     if (t.indexer && !isNever(t.indexer.value)) throw new Refusal(`${t.name ?? name}: a model that types the keys it does not list (...Record<T>) is not generated to C# yet`);
     const closed = closedEmpty || (!!t.indexer && isNever(t.indexer.value)) || this.closedByExtension(t);
     const before = this.hintNamespace;
     this.hintNamespace = t.name ? t.namespace : before;
     try {
-      const props = ownAndInherited(t).filter((p) => this.includes(p));
-      return this.classFrom(t.name ?? name, name, csNs, props.map((p) => ({ name: p.name, wire: this.wireName(p), optional: this.optional(p), nullable: isNullable(p.type), text: (n: string) => this.property(p, n, name) })), closed, getDoc(this.program, t) ?? getSummary(this.program, t) ?? "");
+      return this.classFrom(t.name ?? name, name, csNs, this.modelMembers(t, name), closed, getDoc(this.program, t) ?? getSummary(this.program, t) ?? "");
     } finally {
       this.hintNamespace = before;
     }
   }
 
   /** A class from its members: each says its name in the contract, whether it may be left out or be null, and how it is written under the C# name it is given. */
-  private classFrom(label: string, name: string, csNs: string, props: { name: string; wire?: string; optional: boolean; nullable: boolean; text: (member: string) => string }[], closed: boolean, docText: string): string {
+  private classFrom(label: string, name: string, csNs: string, props: ClassMember[], closed: boolean, docText: string): string {
     const used = new Map<string, string>();
     const members = props.map((p) => {
       const n = member(p.name);
@@ -1222,19 +1232,20 @@ export class CSharpWriter {
   }
 
   /** Emit the validated limits as attributes ASP.NET Core reads for a document. */
-  constraintsOf(l: Limits, ref: Ref, propertySchema = false): string[] {
+  constraintsOf(l: Limits, ref: Ref, propertySchema = false, presence = false): string[] {
     const out: string[] = [];
+    const validation = presence ? `global::${this.registryNamespace}.Utils.Optional<object>.Validation` : DA;
     if (ref.kind === "string") {
       const { minLength: min, maxLength: max, pattern } = l;
       // (StringLength with no minimum is written by ASP.NET Core as `minLength: 0`, which the contract does not say: MaxLength says the maximum only.)
-      if (max !== undefined && min !== undefined) out.push(`[${DA}.StringLength(${max}, MinimumLength = ${min})]`);
-      else if (max !== undefined) out.push(`[${DA}.MaxLength(${max})]`);
-      else if (min !== undefined) out.push(`[${DA}.MinLength(${min})]`);
-      if (pattern !== undefined) out.push(`[${DA}.RegularExpression(${q(pattern)})]`);
+      if (max !== undefined && min !== undefined) out.push(`[${validation}.StringLength(${max}, MinimumLength = ${min})]`);
+      else if (max !== undefined) out.push(`[${validation}.MaxLength(${max})]`);
+      else if (min !== undefined) out.push(`[${validation}.MinLength(${min})]`);
+      if (pattern !== undefined) out.push(`[${validation}.RegularExpression(${q(pattern)})]`);
     } else if (ref.kind === "array") {
       const { minItems: min, maxItems: max } = l;
-      if (min !== undefined) out.push(`[${DA}.MinLength(${min})]`);
-      if (max !== undefined) out.push(`[${DA}.MaxLength(${max})]`);
+      if (min !== undefined) out.push(`[${validation}.MinLength(${min})]`);
+      if (max !== undefined) out.push(`[${validation}.MaxLength(${max})]`);
     } else if (ref.kind === "number") {
       const { lower, upper } = l;
       if (lower || upper) {
@@ -1249,7 +1260,7 @@ export class CSharpWriter {
           };
           const lo = onDomain(lower, true);
           const hi = onDomain(upper, false);
-          out.push(`[${DA}.Range(typeof(${ref.code}), ${q(String(lo.value))}, ${q(String(hi.value))}, ParseLimitsInInvariantCulture = true${flags(lo, hi)})]`);
+          out.push(`[${validation}.Range(typeof(${ref.code}), ${q(String(lo.value))}, ${q(String(hi.value))}, ParseLimitsInInvariantCulture = true${flags(lo, hi)})]`);
           if (propertySchema && (lo !== lower || hi !== upper)) {
             // CLR validation clips redundant limits, but the schema still states the contract's bounds.
             const schemaBound = (b?: Bound) => b ? `${q(String(b.value))}, ${b.exclusive}` : "null, false";
@@ -1262,7 +1273,7 @@ export class CSharpWriter {
             const text = String(n);
             return !domain && Number.isInteger(n) && !text.includes("e") ? `${text}.0` : text;
           };
-          out.push(`[${DA}.Range(${lit(lower?.value, 0)}, ${lit(upper?.value, 1)}${flags(lower, upper)})]`);
+          out.push(`[${validation}.Range(${lit(lower?.value, 0)}, ${lit(upper?.value, 1)}${flags(lower, upper)})]`);
         }
       }
     }
@@ -1277,11 +1288,8 @@ export class CSharpWriter {
     const wire = this.wireName(p);
     const doc = this.options.docs ? xmlDoc([getDoc(this.program, p) ?? ""], "    ") : "";
     const attrs = [`[${JS}.JsonPropertyName(${q(wire)})]`];
-    // A property that is optional is left out of the JSON when it has no value; one that is required and may be null is written as null.
-    if (optional) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.WhenWritingNull)]`);
-    else if (nullable) attrs.push(`[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.Never)]`);
     const limits = this.limits(p, type);
-    attrs.push(...this.constraintsOf(limits, type, true));
+    attrs.push(...this.constraintsOf(limits, type, true, optional && nullable));
     // C# has no type for `uuid`, `uri` or `email`: the property is text, and the schema of the property states the format.
     const stated = this.schemaDefault(p);
     if (stated !== undefined) {
@@ -1323,40 +1331,57 @@ export class CSharpWriter {
   }
 
   private modelProperty(doc: string, attrs: string[], type: Ref, name: string, optional: boolean, nullable: boolean): string {
-    const code = `${type.code}${optional || nullable ? "?" : ""}`;
+    const presence = optional && nullable;
+    const valueCode = `${type.code}${optional || nullable ? "?" : ""}`;
+    const code = presence ? `global::${this.registryNamespace}.Utils.Optional<${valueCode}>` : valueCode;
+    if (presence) this.registryUsed = true;
+    if (optional) attrs.splice(1, 0, `[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.${presence ? "WhenWritingDefault" : "WhenWritingNull"})]`);
+    else if (nullable) {
+      this.registryUsed = true;
+      attrs.splice(1, 0,
+        `[${JS}.JsonIgnore(Condition = ${JS}.JsonIgnoreCondition.Never)]`,
+        `[global::${this.registryNamespace}.ContractsOpenApi.RequiredNullable]`);
+    }
     let field = "";
-    let accessors = "get; init;";
+    let getter = "";
+    let write = "";
     const literal = literalOf(type);
     if (nullable && literal === undefined && type.json?.values) {
       this.registryUsed = true;
       attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.NullableEnum(${q(JSON.stringify([...type.json.values, null]))})]`);
     }
-    const items = unionItems(type);
-    if (items && /[AD]/.test(items)) {
+    const items = presence ? optionalItemShape(type) : unionItems(type);
+    if (items && (presence || /[AD]/.test(items))) {
       this.registryUsed = true;
-      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.UnionItems(${q(items)})]`);
+      const marker = presence ? "OptionalItems" : "UnionItems";
+      attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.${marker}(${q(items)})]`);
     }
-    const invalid = invalidUnionItems(items, "items!");
+    const invalid = invalidUnionItems(presence ? optionalItemShape(type, true) : items, "items!");
     if (invalid) {
       this.registryUsed = true;
       const backing = `_union${name}`;
-      const check = (v: string) => `global::${this.registryNamespace}.ContractsOpenApi.CheckedUnionItems(${v}, items => ${invalid})`;
+      const check = (v: string) => `global::${this.registryNamespace}.ContractsOpenApi.CheckedCollectionItems(${v}, items => ${invalid})`;
       field = `    private ${code} ${backing}${optional || nullable ? "" : " = null!"};\n\n`;
-      accessors = `get => ${check(backing)}; init => ${backing} = ${check("value")};`;
+      getter = presence ? `${backing}.Map(v => ${check("v")})` : check(backing);
+      write = `${backing} = ${presence ? `value.Map(v => ${check("v")})` : check("value")}`;
     } else if (type.sum && !nullable) {
       // System.Text.Json skips reference-type converters for JSON null. This use site does not allow null,
       // even though the same type can be nullable elsewhere. Omitting an optional property never invokes init.
       const backing = `_union${name}`;
       field = `    private ${code} ${backing}${optional ? "" : " = null!"};\n\n`;
-      accessors = `get => ${backing}; init => ${backing} = value ?? throw new global::System.Text.Json.JsonException(${q(`${name} must not be null.`)});`;
+      getter = backing;
+      write = `${backing} = value ?? throw new global::System.Text.Json.JsonException(${q(`${name} must not be null.`)})`;
     } else if (literal !== undefined) {
       this.registryUsed = true;
       attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.Literal(${q(JSON.stringify(literal))}${nullable && literal !== null ? ", true" : ""})]`);
       if (typeof literal === "number") attrs.push(`[global::${this.registryNamespace}.ContractsOpenApi.NumberLiteral(${q(JSON.stringify(literal))})]`);
       const backing = `_literal${name}`;
       field = `    private ${code} ${backing}${optional || nullable || type.value ? "" : " = null!"};\n\n`;
-      accessors = `get => ${backing}; init => ${backing} = ${nullable && literal !== null ? "value is not null && " : ""}${literalMismatch("value", literal)} ? throw new global::System.Text.Json.JsonException(${q(`${name} must equal ${JSON.stringify(literal)}.`)}) : value;`;
+      getter = backing;
+      const checked = (v: string) => `${nullable && literal !== null ? `${v} is not null && ` : ""}${literalMismatch(v, literal)} ? throw new global::System.Text.Json.JsonException(${q(`${name} must equal ${JSON.stringify(literal)}.`)}) : ${v}`;
+      write = `${backing} = ${presence ? `value.Map(v => ${checked("v")})` : checked("value")}`;
     }
+    const accessors = getter ? `get => ${getter}; init => ${write};` : "get; init;";
     return `${field}${doc}${attrs.map((a) => `    ${a}`).join("\n")}\n    public ${optional ? "" : "required "}${code} ${name} { ${accessors} }`;
   }
 }
@@ -1369,6 +1394,8 @@ function uniqueName(name: string, used: Set<string>): string {
   return candidate;
 }
 
+interface ClassMember { name: string; wire?: string; optional: boolean; nullable: boolean; text: (member: string) => string }
+
 /** Where a JSON Schema a contract states is: the identity its types are told apart by, and the namespace its `$ref`s are looked for from. */
 interface SchemaScope { id: string; ns: Namespace | undefined }
 
@@ -1376,9 +1403,13 @@ interface SchemaScope { id: string; ns: Namespace | undefined }
 interface SumCase { ref: Ref; caseName: string; key: string | undefined; declaresTag: boolean; nullable?: boolean; nullOnly?: boolean; itemFormat?: string }
 
 /** Whether a JSON Schema allows null: it says so by a `null` among its types or its alternatives. */
-function schemaNullable(js: Record<string, any>): boolean {
+function schemaNullable(js: Record<string, any>, ns?: Namespace, seen = new Set<Type>()): boolean {
   if (js.const === null || js.type === "null" || (Array.isArray(js.type) && js.type.includes("null"))) return true;
-  return [js.oneOf, js.anyOf].some((list) => Array.isArray(list) && list.some((a: Record<string, any>) => schemaNullable(a)));
+  if (typeof js.$ref === "string") {
+    const target = findNamed(ns, js.$ref.split("/").pop()!);
+    return target !== undefined && isNullable(target, seen);
+  }
+  return [js.oneOf, js.anyOf].some((list) => Array.isArray(list) && list.some((a: Record<string, any>) => schemaNullable(a, ns, seen)));
 }
 
 /** The limits a schema states: those of a string, of a list or of a number. */
@@ -1452,14 +1483,15 @@ function deep(flat: FlatUnion): Type[] {
 
 /** Whether the whole value may be JSON null (not merely a payload in a tagged envelope). */
 export function isNullable(t: Type, seen = new Set<Type>()): boolean {
+  if (seen.has(t)) return false;
+  seen.add(t);
   if (t.kind === "Intrinsic" && t.name === "null") return true;
   // A scalar of the contract that carries its own JSON Schema may say that null is one of the values.
   if (t.kind === "Scalar" && !t.baseScalar) {
     const schema = Object.fromEntries(t.decorators.filter((d) => d.definition?.name === "@extension").map((d) => [String(d.args[0].jsValue), d.args[1].jsValue]));
-    if (schemaNullable(schema)) return true;
+    if (schemaNullable(schema, t.namespace, seen)) return true;
   }
   if (t.kind === "Model" && extensionSchema(t)?.const === null) return true;
-  if (t.kind !== "Union" || isTaggedUnion(t) || seen.has(t)) return false;
-  seen.add(t);
+  if (t.kind !== "Union" || isTaggedUnion(t)) return false;
   return [...t.variants.values()].some((v) => isNullable(v.type, seen));
 }

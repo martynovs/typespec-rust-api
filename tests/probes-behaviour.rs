@@ -484,6 +484,39 @@ fn a_content_type_parameter_is_the_content_type_and_not_a_second_one() {
     assert_eq!(plain.headers().get_all("content-type").iter().count(), 1);
 }
 
+#[tokio::test]
+async fn patch_preserves_absent_null_and_value_through_client_and_handler() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Method, StatusCode};
+    use probes::optional_and_nullable::{api::probe::{mount, patch_fields, patch_item, PatchFields, PatchItem}, client::probe::patch_fields as client, types::Item};
+    use tower::ServiceExt;
+
+    struct Api;
+    impl PatchFields for Api {
+        fn patch_fields_handler(&self) -> Option<patch_fields::Call> {
+            Some(patch_fields::call(|_, input| async move { Ok(input.body) }))
+        }
+    }
+    impl PatchItem for Api {
+        fn patch_item_handler(&self) -> Option<patch_item::Call> { None }
+    }
+
+    let app = mount(axum::Router::new(), &Api);
+    for (note, age, expected) in [
+        (None, None, json!({})),
+        (Some(None), Some(None), json!({"note": null, "age": null})),
+        (Some(Some("new".into())), Some(Some(42)), json!({"note": "new", "age": 42})),
+    ] {
+        let request = client::request("http://localhost", &client::Request { body: Item { note, age, ok: None } }).expect("a JSON PATCH");
+        assert_eq!(request.method(), Method::PATCH);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(request.body()).expect("request JSON"), expected);
+        let response = app.clone().oneshot(request.map(Body::from)).await.expect("a response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("a response body");
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).expect("JSON"), expected);
+    }
+}
+
 #[test]
 fn a_cookie_a_cookie_header_cannot_carry_is_refused_and_dots_are_not_navigation() {
     use probes::cookies::client::probe::get_c;

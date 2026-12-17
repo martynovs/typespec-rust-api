@@ -16,6 +16,7 @@ public sealed partial class Screening
 
     [global::System.Text.Json.Serialization.JsonPropertyName("provider")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     [global::Example.Api.Contracts.ContractsOpenApi.Literal("null")]
     public required object? Provider { get => _literalProvider; init => _literalProvider = value is not null ? throw new global::System.Text.Json.JsonException("Provider must equal null.") : value; }
 }

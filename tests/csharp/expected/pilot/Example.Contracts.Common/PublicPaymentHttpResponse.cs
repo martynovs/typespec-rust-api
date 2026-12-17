@@ -11,8 +11,8 @@ public sealed partial class PublicPaymentHttpResponse
     public required string TransactionReference { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("transactionHash")]
-    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public string? TransactionHash { get; init; }
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public global::Example.Api.Contracts.Utils.Optional<string?> TransactionHash { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("assetCode")]
     public required string AssetCode { get; init; }

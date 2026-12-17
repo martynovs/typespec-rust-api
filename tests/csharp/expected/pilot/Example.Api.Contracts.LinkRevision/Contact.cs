@@ -79,7 +79,7 @@ public abstract record Contact
                             continue;
                         }
 
-                        if (property.Value.ValueKind == global::System.Text.Json.JsonValueKind.Null && (!member.IsSetNullable ||
+                        if (property.Value.ValueKind == global::System.Text.Json.JsonValueKind.Null && ((!member.IsSetNullable && !global::Example.Api.Contracts.ContractsOpenApi.IsOptional(member.PropertyType)) ||
                             global::System.Linq.Enumerable.Any(global::System.Attribute.GetCustomAttributes(type.Type, typeof(global::Example.Api.Contracts.ContractsOpenApi.WithoutNullAttribute)),
                                 a => ((global::Example.Api.Contracts.ContractsOpenApi.WithoutNullAttribute)a).Property == member.Name)))
                         {

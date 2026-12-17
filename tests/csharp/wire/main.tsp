@@ -1,5 +1,6 @@
 import "@typespec/http";
 import "@typespec/openapi";
+import "./utils.tsp";
 using Http;
 using OpenAPI;
 
@@ -432,3 +433,48 @@ model MetadataOutput {
   mode: RevisionMode;
 }
 @route("/metadata") @post op exchangeMetadata(@body body: MetadataInput): { @body body: MetadataOutput };
+
+model ProfilePatchFields {
+  @doc("The replacement name.")
+  @extension("writeOnly", true)
+  @minLength(2) @maxLength(5) @pattern("^[a-z]+$") name?: string | null;
+}
+@doc("A PATCH body whose members say whether the body carried them: an absent member leaves the value, a null one clears it.")
+model ProfilePatch extends ProfilePatchFields {
+  note?: string;
+  count?: int32 | null;
+  part?: ProfilePart;
+}
+model ProfilePart {
+  clearableBranch?: Branch | null;
+  @minItems(1) @maxItems(2) clearableBranches?: Branch[] | null;
+  next?: ProfilePart | null;
+  children?: (ProfilePart | null)[] | null;
+  strict?: string[] | null;
+  loose?: (string | null)[] | null;
+  counts?: int32[] | null;
+  cafe?: Café | null;
+  details?: NullableDetails | null;
+  history?: NullableDetails[] | null;
+}
+model NullableDetails {
+  text: string | null;
+  count: int32 | null;
+  child: Café | null;
+  strictChild: Café;
+  list: string[] | null;
+  branch: Branch | null;
+  phase: Phase | null;
+}
+model Café { label: string; }
+model ExtendedProfile extends ProfilePatch { details?: string; }
+union ProfileChoice { patch: ProfilePatch, closed: ClosedLeft }
+@route("/profile-choice") @patch op patchProfileChoice(@body body: ProfileChoice): { @statusCode _: 204 };
+@extension("type", #["integer", "null"]) scalar MaybeCount;
+@extension("allOf", #[
+  #{ `$ref`: "#/components/schemas/ProfilePatch" },
+  #{ type: "object", properties: #{ label: #{ type: "string" }, viaRef: #{ `$ref`: "#/components/schemas/MaybeCount" } } }
+]) scalar ProfileWithLabel;
+@route("/profile") @patch op patchProfile(@body body: ProfilePatch): { @statusCode _: 204; @header("X-Name-State") state: string };
+@route("/profile-extended") @patch op patchExtendedProfile(@body body: ExtendedProfile): { @statusCode _: 204 };
+@route("/profile-labelled") @patch op patchLabelledProfile(@header contentType: "application/json", @body body: ProfileWithLabel): { @statusCode _: 204 };

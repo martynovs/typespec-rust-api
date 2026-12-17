@@ -18,6 +18,7 @@ public sealed partial class PublicActiveRateQuoteHttpResponse
 
     [global::System.Text.Json.Serialization.JsonPropertyName("routing")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required global::Example.Contracts.Common.PublicRoutingHttpResponse? Routing { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("payerRate")]

@@ -12,5 +12,6 @@ public sealed partial class PublicPaymentQrHttpResponse
 
     [global::System.Text.Json.Serialization.JsonPropertyName("payload")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required string? Payload { get; init; }
 }

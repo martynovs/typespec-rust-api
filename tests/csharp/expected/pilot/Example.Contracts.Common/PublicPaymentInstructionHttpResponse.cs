@@ -21,6 +21,7 @@ public sealed partial class PublicPaymentInstructionHttpResponse
 
     [global::System.Text.Json.Serialization.JsonPropertyName("routing")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required global::Example.Contracts.Common.PublicRoutingHttpResponse? Routing { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("amount")]
@@ -33,16 +34,18 @@ public sealed partial class PublicPaymentInstructionHttpResponse
     /// The number of decimal places of the chosen asset and network. The server sends it only in an instruction whose valuationKind is identity. When it is absent or null, the amount of an identity instruction must equal the exact remainder.
     /// </summary>
     [global::System.Text.Json.Serialization.JsonPropertyName("technicalScale")]
-    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    [global::System.ComponentModel.DataAnnotations.Range(0, 28)]
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    [global::Example.Api.Contracts.Utils.Optional<object>.Validation.Range(0, 28)]
     [global::System.ComponentModel.Description("The number of decimal places of the chosen asset and network. The server sends it only in an instruction whose valuationKind is identity. When it is absent or null, the amount of an identity instruction must equal the exact remainder.")]
-    public int? TechnicalScale { get; init; }
+    public global::Example.Api.Contracts.Utils.Optional<int?> TechnicalScale { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("expiresAt")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required global::System.DateTimeOffset? ExpiresAt { get; init; }
 
     [global::System.Text.Json.Serialization.JsonPropertyName("paymentQr")]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    [global::Example.Api.Contracts.ContractsOpenApi.RequiredNullable]
     public required global::Example.Contracts.Common.PublicPaymentQrHttpResponse? PaymentQr { get; init; }
 }
